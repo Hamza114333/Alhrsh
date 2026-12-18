@@ -63,14 +63,24 @@ const allowedOrigins = (process.env.FRONTEND_ORIGIN || '')
   .filter(Boolean);
 
 app.use(
-  cors({
-    origin: (origin, callback) => {
-      if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
-        return callback(null, true);
+  cors((req, callback) => {
+    const origin = req.headers.origin;
+    if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      return callback(null, { origin: true, credentials: true });
+    }
+    try {
+      const originUrl = new URL(origin);
+      const reqHost = req.headers['x-forwarded-host'] || req.headers.host;
+      if (reqHost && originUrl.host === String(reqHost).split(',')[0].trim()) {
+        return callback(null, { origin: true, credentials: true });
       }
-      return callback(new Error(`Origin ${origin} not allowed by CORS`));
-    },
-    credentials: true,
+      if (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(originUrl.host)) {
+        return callback(null, { origin: true, credentials: true });
+      }
+    } catch {
+      // ignore invalid origin URL
+    }
+    return callback(new Error(`Origin ${origin} not allowed by CORS`));
   })
 );
 app.use(express.json({ limit: '15mb' }));
