@@ -1,8 +1,8 @@
 import { getEnvMongoUri } from './env.js';
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import initSqlJs from 'sql.js/dist/sql-wasm-inline.js';
 import { hashPassword } from './auth.js';
 import { syncDuraFlowOfficialLists } from './duraFlowData.js';
 import { POPULAR_PRODUCT_LINES, syncPopularOfficialLists } from './popularData.js';
@@ -13,8 +13,6 @@ const __filename = import.meta.url
   ? fileURLToPath(import.meta.url)
   : path.resolve(process.cwd(), 'backend', 'db.js');
 const __dirname = path.dirname(__filename);
-const require = createRequire(import.meta.url || __filename);
-const initSqlJs = require('sql.js/dist/sql-wasm-inline.js');
 
 const isServerlessRuntime = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
 const effectiveDataRoot = process.env.ALHRSH_DATA_DIR || (isServerlessRuntime ? '/tmp/alhrsh' : null);
