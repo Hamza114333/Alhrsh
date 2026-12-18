@@ -2,8 +2,7 @@ import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
-import { backup, DatabaseSync } from 'node:sqlite';
-import { DATA_DIR, DB_PATH, getDb, logAudit, reopenDb } from '../db.js';
+import { DATA_DIR, DB_PATH, exportDbBackup, getDb, inspectSqliteBackupTables, logAudit, reopenDb } from '../db.js';
 import { requireAuth, requirePermission, requireRole } from '../middleware.js';
 import { getMongoConfig, restoreFromMongo, syncAllToMongo, testMongoConnection, validateMongoUri } from '../mongoSync.js';
 
@@ -88,10 +87,9 @@ router.get('/audit-logs', requireAuth, requirePermission('view_audit'), (req, re
 });
 
 router.get('/backup-db', requireAuth, requireRole('Admin'), async (req, res) => {
-  const db = getDb();
   const snapPath = path.join(DATA_DIR, `backup_alhrsh_${Date.now()}.db`);
   try {
-    await backup(db, snapPath);
+    exportDbBackup(snapPath);
     logAudit(req.user, 'BACKUP_DATABASE', 'system', 'db', 'Exported SQLite database backup');
     res.download(snapPath, `ALHRSH_Backup_${new Date().toISOString().slice(0, 10)}.db`, () => {
       try {
@@ -111,9 +109,7 @@ router.post('/restore-db', requireAuth, requireRole('Admin'), uploadRestore.sing
 
   try {
     // Validate SQLite file has required tables
-    const testDb = new DatabaseSync(tmpFile, { readOnly: true });
-    const tables = testDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((t) => t.name);
-    testDb.close();
+    const tables = inspectSqliteBackupTables(tmpFile);
 
     if (!tables.includes('users') || !tables.includes('brands') || !tables.includes('universal_products')) {
       fs.unlinkSync(tmpFile);

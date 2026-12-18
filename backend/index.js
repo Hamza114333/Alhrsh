@@ -3,8 +3,8 @@ import cors from 'cors';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { seedIfEmpty } from './db.js';
-import { restoreFromMongo, scheduleMongoAutoSync } from './mongoSync.js';
+import { ensureDbReady } from './db.js';
+import { bootstrapMongoState, scheduleMongoAutoSync } from './mongoSync.js';
 import authRoutes from './routes/authRoutes.js';
 import catalogRoutes from './routes/catalogRoutes.js';
 import priceListRoutes from './routes/priceListRoutes.js';
@@ -21,18 +21,25 @@ const __filename = import.meta.url
   : path.resolve(process.cwd(), 'backend', 'index.js');
 const __dirname = path.dirname(__filename);
 
-seedIfEmpty();
-
 const isServerlessRuntime = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
-let serverlessMongoBootPromise = null;
-function ensureServerlessMongoBootstrap() {
-  if (!isServerlessRuntime || !process.env.MONGODB_URI) return Promise.resolve();
-  if (!serverlessMongoBootPromise) {
-    serverlessMongoBootPromise = restoreFromMongo(null).catch((err) => {
-      console.warn('Serverless MongoDB initial restore skipped:', err.message);
+let bootPromise = null;
+export async function ensureAppReady() {
+  if (!bootPromise) {
+    bootPromise = (async () => {
+      await ensureDbReady();
+      if (isServerlessRuntime && process.env.MONGODB_URI) {
+        try {
+          await bootstrapMongoState();
+        } catch (err) {
+          console.warn('Serverless MongoDB bootstrap skipped:', err.message);
+        }
+      }
+    })().catch((err) => {
+      bootPromise = null;
+      throw err;
     });
   }
-  return serverlessMongoBootPromise;
+  return bootPromise;
 }
 
 export const app = express();
@@ -66,9 +73,13 @@ app.use(
 );
 app.use(express.json({ limit: '15mb' }));
 
-// Trigger debounced MongoDB cloud sync after mutating API operations (when Auto-Sync is enabled)
+// Ensure SQLite WASM + schema + serverless Mongo state ready, and trigger debounced sync after mutations
 app.use('/api', async (req, res, next) => {
-  await ensureServerlessMongoBootstrap();
+  try {
+    await ensureAppReady();
+  } catch (err) {
+    return next(err);
+  }
   if (['POST', 'PUT', 'DELETE'].includes(req.method) && !req.path.startsWith('/admin/mongodb') && !req.path.startsWith('/auth/login')) {
     res.on('finish', () => {
       if (res.statusCode >= 200 && res.statusCode < 400) {
@@ -117,7 +128,8 @@ app.use((err, _req, res, _next) => {
   res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
 });
 
-export function startServer(port = PORT) {
+export async function startServer(port = PORT) {
+  await ensureAppReady();
   return new Promise((resolve, reject) => {
     const server = app.listen(port, '127.0.0.1', () => {
       const addr = server.address();
@@ -128,7 +140,14 @@ export function startServer(port = PORT) {
 }
 
 if (import.meta.url && process.argv[1] === __filename) {
-  app.listen(PORT, () => {
-    console.log(`ALHRSH Billing & Quotation System API running at http://localhost:${PORT}`);
-  });
+  ensureAppReady()
+    .then(() => {
+      app.listen(PORT, () => {
+        console.log(`ALHRSH Billing & Quotation System API running at http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to initialize ALHRSH backend:', err);
+      process.exit(1);
+    });
 }

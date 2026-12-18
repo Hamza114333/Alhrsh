@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,8 @@ const __filename = import.meta.url
   ? fileURLToPath(import.meta.url)
   : path.resolve(process.cwd(), 'backend', 'db.js');
 const __dirname = path.dirname(__filename);
+const require = createRequire(import.meta.url || __filename);
+const initSqlJs = require('sql.js/dist/sql-wasm-inline.js');
 
 const isServerlessRuntime = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
 const effectiveDataRoot = process.env.ALHRSH_DATA_DIR || (isServerlessRuntime ? '/tmp/alhrsh' : null);
@@ -25,25 +27,229 @@ export const DB_PATH = path.join(DATA_DIR, 'alhrsh.db');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-let db = new DatabaseSync(DB_PATH);
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
+function sanitizeParams(args) {
+  const flat = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
+  return flat.map((v) => {
+    if (v === undefined || v === null) return null;
+    if (typeof v === 'boolean') return v ? 1 : 0;
+    if (typeof v === 'bigint') return Number(v);
+    return v;
+  });
+}
+
+class SqliteCompat {
+  constructor(SqlModule, filePath, { readOnly = false } = {}) {
+    this.SqlModule = SqlModule;
+    this.filePath = filePath;
+    this.readOnly = readOnly;
+    this._inTx = false;
+    this._closed = false;
+
+    const existing = filePath && fs.existsSync(filePath) ? fs.readFileSync(filePath) : null;
+    this.raw = existing && existing.length > 0 ? new SqlModule.Database(existing) : new SqlModule.Database();
+    this.raw.run('PRAGMA foreign_keys = ON;');
+  }
+
+  _maybePersist() {
+    if (this._closed || this.readOnly || !this.filePath || this._inTx) return;
+    this.persist();
+  }
+
+  persist() {
+    if (this._closed || this.readOnly || !this.filePath) return;
+    const data = Buffer.from(this.raw.export());
+    const tmpPath = `${this.filePath}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, data);
+      fs.renameSync(tmpPath, this.filePath);
+    } catch {
+      fs.writeFileSync(this.filePath, data);
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup
+      }
+    }
+  }
+
+  exec(sql) {
+    const trimmed = String(sql || '').trim();
+    if (!trimmed) return;
+    if (/^BEGIN(?:\s+(?:DEFERRED|IMMEDIATE|EXCLUSIVE|TRANSACTION))?;?$/i.test(trimmed)) {
+      this._inTx = true;
+      this.raw.exec(trimmed);
+      return;
+    }
+    if (/^(?:COMMIT|END)(?:\s+TRANSACTION)?;?$/i.test(trimmed)) {
+      try {
+        this.raw.exec(trimmed);
+      } finally {
+        this._inTx = false;
+      }
+      this.persist();
+      return;
+    }
+    if (/^ROLLBACK(?:\s+TRANSACTION)?;?$/i.test(trimmed)) {
+      try {
+        this.raw.exec(trimmed);
+      } finally {
+        this._inTx = false;
+      }
+      return;
+    }
+    this.raw.exec(trimmed);
+    if (!/^\s*(?:SELECT|PRAGMA\s+(?:table_info|foreign_keys|journal_mode))/i.test(trimmed)) {
+      this._maybePersist();
+    }
+  }
+
+  prepare(sql) {
+    const self = this;
+    const isMutatingSelect = /^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i.test(sql);
+    return {
+      run(...args) {
+        const params = sanitizeParams(args);
+        const stmt = self.raw.prepare(sql);
+        try {
+          if (params.length > 0) stmt.bind(params);
+          while (stmt.step()) {
+            // step through any RETURNING rows
+          }
+        } finally {
+          stmt.free();
+        }
+        const changes = self.raw.getRowsModified();
+        let lastInsertRowid = 0;
+        const idStmt = self.raw.prepare('SELECT last_insert_rowid() AS id');
+        try {
+          if (idStmt.step()) {
+            lastInsertRowid = Number(idStmt.getAsObject().id || 0);
+          }
+        } finally {
+          idStmt.free();
+        }
+        self._maybePersist();
+        return { changes, lastInsertRowid };
+      },
+      get(...args) {
+        const params = sanitizeParams(args);
+        const stmt = self.raw.prepare(sql);
+        let row = undefined;
+        try {
+          if (params.length > 0) stmt.bind(params);
+          if (stmt.step()) {
+            row = stmt.getAsObject();
+          }
+          while (stmt.step()) {
+            // drain
+          }
+        } finally {
+          stmt.free();
+        }
+        if (isMutatingSelect) self._maybePersist();
+        return row;
+      },
+      all(...args) {
+        const params = sanitizeParams(args);
+        const stmt = self.raw.prepare(sql);
+        const rows = [];
+        try {
+          if (params.length > 0) stmt.bind(params);
+          while (stmt.step()) {
+            rows.push(stmt.getAsObject());
+          }
+        } finally {
+          stmt.free();
+        }
+        if (isMutatingSelect) self._maybePersist();
+        return rows;
+      },
+    };
+  }
+
+  close() {
+    if (this._closed) return;
+    try {
+      if (!this.readOnly && this.filePath && !this._inTx) {
+        this.persist();
+      }
+    } catch {
+      // ignore close persist errors
+    }
+    this._closed = true;
+    this.raw.close();
+  }
+}
+
+let SQL = null;
+let db = null;
+let dbInitPromise = null;
+let dbSeeded = false;
+
+export async function initSqlEngine() {
+  if (SQL) return SQL;
+  const loader = typeof initSqlJs === 'function' ? initSqlJs : initSqlJs?.default;
+  SQL = await loader();
+  return SQL;
+}
+
+export async function ensureDbReady() {
+  if (db && dbSeeded) return db;
+  if (!dbInitPromise) {
+    dbInitPromise = (async () => {
+      const SqlModule = await initSqlEngine();
+      if (!db) {
+        db = new SqliteCompat(SqlModule, DB_PATH);
+        db.exec('PRAGMA foreign_keys = ON;');
+      }
+      if (!dbSeeded) {
+        seedIfEmpty();
+        dbSeeded = true;
+      }
+      return db;
+    })();
+  }
+  return dbInitPromise;
+}
 
 export function getDb() {
+  if (!db) {
+    throw new Error('Database not initialized yet; await ensureDbReady() first.');
+  }
   return db;
 }
 
 export function reopenDb() {
+  if (!SQL) {
+    throw new Error('SQLite WASM engine not initialized yet; await ensureDbReady() first.');
+  }
   try {
-    db.close();
+    if (db) db.close();
   } catch {
     // ignore
   }
-  db = new DatabaseSync(DB_PATH);
-  db.exec('PRAGMA journal_mode = WAL;');
+  db = new SqliteCompat(SQL, DB_PATH);
   db.exec('PRAGMA foreign_keys = ON;');
   initSchema();
+  db.persist();
   return db;
+}
+
+export function exportDbBackup(destPath) {
+  const active = getDb();
+  active.persist();
+  const data = Buffer.from(active.raw.export());
+  fs.writeFileSync(destPath, data);
+}
+
+export function inspectSqliteBackupTables(filePath) {
+  if (!SQL) throw new Error('SQLite engine not ready');
+  const testDb = new SqliteCompat(SQL, filePath, { readOnly: true });
+  try {
+    return testDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((t) => t.name);
+  } finally {
+    testDb.close();
+  }
 }
 
 export function logAudit(user, action, entityType, entityId, summary, details = null) {

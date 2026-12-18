@@ -235,19 +235,46 @@ export async function restoreFromMongo(actor = null) {
 let autoSyncTimer = null;
 let autoSyncRunning = false;
 
+export async function bootstrapMongoState() {
+  const cfg = getMongoConfig();
+  if (!cfg.has_uri) return { ok: false, skipped: true };
+  try {
+    return await restoreFromMongo(null);
+  } catch (err) {
+    if (String(err?.message || '').includes('does not contain ALHRSH backup collections')) {
+      return await syncAllToMongo(null);
+    }
+    throw err;
+  }
+}
+
+export async function flushMongoAutoSync() {
+  const cfg = getMongoConfig();
+  const isServerless = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+  const enabled = cfg.auto_sync || (isServerless && Boolean(process.env.MONGODB_URI));
+  if (!enabled || !cfg.has_uri) return;
+  if (autoSyncRunning) return;
+  autoSyncRunning = true;
+  try {
+    await syncAllToMongo(null);
+  } catch (err) {
+    console.error('MongoDB auto-sync failed:', err.message);
+  } finally {
+    autoSyncRunning = false;
+  }
+}
+
 export function scheduleMongoAutoSync() {
   const cfg = getMongoConfig();
-  if (!cfg.auto_sync || !cfg.has_uri) return;
+  const isServerless = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+  const enabled = cfg.auto_sync || (isServerless && Boolean(process.env.MONGODB_URI));
+  if (!enabled || !cfg.has_uri) return;
+  if (isServerless) {
+    void flushMongoAutoSync();
+    return;
+  }
   if (autoSyncTimer) clearTimeout(autoSyncTimer);
-  autoSyncTimer = setTimeout(async () => {
-    if (autoSyncRunning) return;
-    autoSyncRunning = true;
-    try {
-      await syncAllToMongo(null);
-    } catch (err) {
-      console.error('MongoDB auto-sync failed:', err.message);
-    } finally {
-      autoSyncRunning = false;
-    }
+  autoSyncTimer = setTimeout(() => {
+    void flushMongoAutoSync();
   }, 4000);
 }
