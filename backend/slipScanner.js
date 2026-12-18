@@ -1,9 +1,5 @@
 import { createRequire } from 'node:module';
-import { createWorker } from 'tesseract.js';
 import { calcDiscountedUnitPrice, resolveCurrentDiscount, roundMoney } from './pricingHelper.js';
-
-const reqFn = typeof require === 'function' ? require : createRequire(import.meta.url);
-const engData = reqFn('@tesseract.js-data/eng');
 
 const STOP_WORDS = new Set([
   'pcs', 'pc', 'piece', 'pieces', 'nos', 'no', 'qty', 'length', 'lengths', 'len', 'mtr', 'meter', 'meters',
@@ -593,6 +589,14 @@ export async function extractLinesFromSlipImage(imageBuffer, mimeType, geminiApi
 }
 
 async function extractWithOfflineTesseract(imageBuffer) {
+  const [{ createWorker }, engMod] = await Promise.all([
+    import('tesseract.js'),
+    import('@tesseract.js-data/eng').catch(() => {
+      const reqFn = typeof require === 'function' ? require : createRequire(import.meta.url);
+      return reqFn('@tesseract.js-data/eng');
+    }),
+  ]);
+  const engData = engMod?.default || engMod;
   const worker = await createWorker('eng', 1, {
     langPath: engData.langPath,
     cacheMethod: 'none',

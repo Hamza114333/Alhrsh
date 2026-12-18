@@ -141,13 +141,14 @@ export async function getMongoCollectionsSummary() {
     return { ok: false, configured: false, error: errMsg, db_name: cfg.db_name, collections: [] };
   }
   return await withMongoClient(cfg.uri, cfg.db_name, async (mdb) => {
-    await mdb.command({ ping: 1 });
-    const results = [];
-    for (const table of SYNC_TABLES) {
-      const count = await mdb.collection(table).countDocuments();
-      results.push({ name: table, count });
-    }
-    const meta = await mdb.collection('_alhrsh_sync_meta').findOne({ _id: 'latest' });
+    const [, meta, ...results] = await Promise.all([
+      mdb.command({ ping: 1 }),
+      mdb.collection('_alhrsh_sync_meta').findOne({ _id: 'latest' }),
+      ...SYNC_TABLES.map(async (table) => ({
+        name: table,
+        count: await mdb.collection(table).countDocuments(),
+      })),
+    ]);
     return {
       ok: true,
       configured: true,
@@ -173,22 +174,24 @@ export async function syncTablesToMongo(tables = null, actor = null) {
 
   try {
     await withMongoClient(cfg.uri, cfg.db_name, async (mdb) => {
-      for (const table of list) {
-        const rows = sqlite.prepare(`SELECT * FROM ${table}`).all();
-        const col = mdb.collection(table);
-        await col.deleteMany({});
-        if (rows.length > 0) {
-          const docs = rows.map((row) => {
-            const doc = { ...row, _id: row.id };
-            if (table === 'company_settings') {
-              delete doc.mongodb_uri;
-            }
-            return doc;
-          });
-          await col.insertMany(docs, { ordered: false });
-        }
-        counts[table] = rows.length;
-      }
+      await Promise.all(
+        list.map(async (table) => {
+          const rows = sqlite.prepare(`SELECT * FROM ${table}`).all();
+          const col = mdb.collection(table);
+          await col.deleteMany({});
+          if (rows.length > 0) {
+            const docs = rows.map((row) => {
+              const doc = { ...row, _id: row.id };
+              if (table === 'company_settings') {
+                delete doc.mongodb_uri;
+              }
+              return doc;
+            });
+            await col.insertMany(docs, { ordered: false });
+          }
+          counts[table] = rows.length;
+        })
+      );
 
       const nowIso = new Date().toISOString();
       const version = Date.now();
@@ -255,11 +258,14 @@ export async function restoreFromMongo(actor = null) {
   const snapshot = {};
   let remoteMeta = null;
   await withMongoClient(cfg.uri, cfg.db_name, async (mdb) => {
-    remoteMeta = await mdb.collection('_alhrsh_sync_meta').findOne({ _id: 'latest' });
-    for (const table of SYNC_TABLES) {
-      const docs = await mdb.collection(table).find({}).toArray();
-      snapshot[table] = docs.map(({ _id, ...rest }) => rest);
-    }
+    const [metaDoc, ...tableDocs] = await Promise.all([
+      mdb.collection('_alhrsh_sync_meta').findOne({ _id: 'latest' }),
+      ...SYNC_TABLES.map((table) => mdb.collection(table).find({}).toArray()),
+    ]);
+    remoteMeta = metaDoc;
+    SYNC_TABLES.forEach((table, idx) => {
+      snapshot[table] = tableDocs[idx].map(({ _id, ...rest }) => rest);
+    });
   });
 
   if (!snapshot.users?.length || !snapshot.brands?.length) {
@@ -347,7 +353,7 @@ export async function refreshFromMongoIfStaleOnServerless() {
   const cfg = getMongoConfig();
   if (!cfg.has_uri) return;
   const now = Date.now();
-  if (now - lastFreshnessCheck < 2500) return;
+  if (now - lastFreshnessCheck < 10000) return;
   lastFreshnessCheck = now;
   try {
     await withMongoClient(cfg.uri, cfg.db_name, async (mdb) => {

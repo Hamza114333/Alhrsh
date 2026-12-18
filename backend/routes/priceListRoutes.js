@@ -3,7 +3,7 @@ import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import * as XLSX from 'xlsx';
+import { getXlsx } from '../excelHelper.js';
 import { getDb, logAudit, UPLOAD_DIR } from '../db.js';
 import { requireAuth, requirePermission } from '../middleware.js';
 
@@ -89,7 +89,7 @@ router.get('/', requireAuth, (req, res) => {
 });
 
 // Download sample Excel template
-router.get('/sample-template', requireAuth, (req, res) => {
+router.get('/sample-template', requireAuth, async (req, res) => {
   const rows = [
     {
       'Universal Code': 'SAN-ELB-090-004',
@@ -122,6 +122,7 @@ router.get('/sample-template', requireAuth, (req, res) => {
       'List Price': 890,
     },
   ];
+  const XLSX = await getXlsx();
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.json_to_sheet(rows);
   XLSX.utils.book_append_sheet(wb, ws, 'PriceList');
@@ -165,7 +166,7 @@ router.get('/:id/items', requireAuth, (req, res) => {
 });
 
 // Download stored original Excel file if available
-router.get('/:id/download-excel', requireAuth, (req, res) => {
+router.get('/:id/download-excel', requireAuth, async (req, res) => {
   const { id } = req.params;
   const db = getDb();
   const pl = db.prepare('SELECT * FROM price_lists WHERE id = ?').get(id);
@@ -186,6 +187,7 @@ router.get('/:id/download-excel', requireAuth, (req, res) => {
        WHERE pli.price_list_id = ?`
     )
     .all(id);
+  const XLSX = await getXlsx();
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.json_to_sheet(items);
   XLSX.utils.book_append_sheet(wb, ws, 'PriceList');
@@ -250,12 +252,13 @@ router.post('/create-version', requireAuth, requirePermission('import_pricelists
 });
 
 // Step 1: Upload and parse Excel headers & preview rows
-router.post('/parse-excel', requireAuth, requirePermission('import_pricelists'), upload.single('file'), (req, res) => {
+router.post('/parse-excel', requireAuth, requirePermission('import_pricelists'), upload.single('file'), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'Please upload a valid .xlsx or .xls file' });
   }
 
   try {
+    const XLSX = await getXlsx();
     const workbook = XLSX.read(fs.readFileSync(req.file.path));
     const sheetNames = workbook.SheetNames;
     const activeSheetName = req.body.sheetName && sheetNames.includes(req.body.sheetName) ? req.body.sheetName : sheetNames[0];
@@ -285,7 +288,7 @@ router.post('/parse-excel', requireAuth, requirePermission('import_pricelists'),
 });
 
 // Step 2: Preview & match rows against Universal Codes, Brand SKUs, and Dimensions/Specs
-router.post('/preview-import', requireAuth, requirePermission('import_pricelists'), (req, res) => {
+router.post('/preview-import', requireAuth, requirePermission('import_pricelists'), async (req, res) => {
   const { tempFileToken, brand_id, product_line_id, sheetName, mapping } = req.body || {};
   if (!tempFileToken || !brand_id || !mapping?.productName || !mapping?.listPrice) {
     return res.status(400).json({ error: 'Uploaded file token, brand, product name column, and list price column are required' });
@@ -301,6 +304,7 @@ router.post('/preview-import', requireAuth, requirePermission('import_pricelists
   const brand = db.prepare('SELECT * FROM brands WHERE id = ?').get(brand_id);
   if (!brand) return res.status(404).json({ error: 'Brand not found' });
 
+  const XLSX = await getXlsx();
   const workbook = XLSX.read(fs.readFileSync(filePath));
   const activeSheet = sheetName && workbook.SheetNames.includes(sheetName) ? sheetName : workbook.SheetNames[0];
   const rawRows = XLSX.utils.sheet_to_json(workbook.Sheets[activeSheet], { defval: '' });

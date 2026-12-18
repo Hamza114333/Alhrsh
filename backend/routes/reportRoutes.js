@@ -1,5 +1,5 @@
 import express from 'express';
-import * as XLSX from 'xlsx';
+import { getXlsx } from '../excelHelper.js';
 import { getDb } from '../db.js';
 import { requireAuth, requirePermission } from '../middleware.js';
 import { calcDiscountedUnitPrice, resolveCurrentDiscount, roundMoney } from '../pricingHelper.js';
@@ -254,10 +254,11 @@ function buildReportData(db, type, query = {}) {
   }
 }
 
-router.get('/:type', requireAuth, requirePermission('view_reports'), (req, res) => {
+router.get('/:type', requireAuth, requirePermission('view_reports'), async (req, res) => {
   const { type } = req.params;
   const db = getDb();
   if (type === 'export-excel') {
+    const XLSX = await getXlsx();
     const reportType = req.query.report_type || 'brand-sales';
     const data = buildReportData(db, reportType, req.query);
     const wb = XLSX.utils.book_new();

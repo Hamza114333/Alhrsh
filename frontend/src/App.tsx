@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   Receipt,
@@ -26,20 +26,25 @@ import { hasAnyPermission, hasPermission } from './permissions';
 import { appStore, DEFAULT_COMPANY, useAppStore } from './store/appStore';
 import { LineItemDraft, User } from './types';
 import LoginPage from './pages/LoginPage';
-import DashboardPage from './pages/DashboardPage';
-import BillingPage from './pages/BillingPage';
-import QuotationsPage from './pages/QuotationsPage';
-import BrandComparisonPage from './pages/BrandComparisonPage';
-import HistoricalComparisonPage from './pages/HistoricalComparisonPage';
-import UniversalCatalogPage from './pages/UniversalCatalogPage';
-import BrandsPage from './pages/BrandsPage';
-import PriceListsPage from './pages/PriceListsPage';
-import CustomersPage from './pages/CustomersPage';
-import ReportsPage from './pages/ReportsPage';
-import SettingsPage from './pages/SettingsPage';
-import ShopItemsPage from './pages/ShopItemsPage';
-import LoyaltyAdminPage from './pages/LoyaltyAdminPage';
-import PlumberPortalPage from './pages/PlumberPortalPage';
+
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const BillingPage = lazy(() => import('./pages/BillingPage'));
+const QuotationsPage = lazy(() => import('./pages/QuotationsPage'));
+const BrandComparisonPage = lazy(() => import('./pages/BrandComparisonPage'));
+const HistoricalComparisonPage = lazy(() => import('./pages/HistoricalComparisonPage'));
+const UniversalCatalogPage = lazy(() => import('./pages/UniversalCatalogPage'));
+const BrandsPage = lazy(() => import('./pages/BrandsPage'));
+const PriceListsPage = lazy(() => import('./pages/PriceListsPage'));
+const CustomersPage = lazy(() => import('./pages/CustomersPage'));
+const ReportsPage = lazy(() => import('./pages/ReportsPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const ShopItemsPage = lazy(() => import('./pages/ShopItemsPage'));
+const LoyaltyAdminPage = lazy(() => import('./pages/LoyaltyAdminPage'));
+const PlumberPortalPage = lazy(() => import('./pages/PlumberPortalPage'));
+
+const PageLoader = (
+  <div className="py-16 flex items-center justify-center text-sm text-slate-500">Loading module...</div>
+);
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -329,11 +334,13 @@ export default function App() {
           </header>
 
           <main className="flex-1 min-w-0 p-4 sm:p-6 max-w-[1400px] w-full mx-auto">
-            <PlumberPortalPage
-              activeSection={plumberSection}
-              currencySymbol={sym}
-              onNavigateSection={setPlumberSection}
-            />
+            <Suspense fallback={PageLoader}>
+              <PlumberPortalPage
+                activeSection={plumberSection}
+                currencySymbol={sym}
+                onNavigateSection={setPlumberSection}
+              />
+            </Suspense>
           </main>
         </div>
       </div>
@@ -437,6 +444,7 @@ export default function App() {
         </header>
 
         <main className="flex-1 min-w-0 p-4 sm:p-6 max-w-[1500px] w-full mx-auto">
+          <Suspense fallback={PageLoader}>
           {page === 'dashboard' && (
             <DashboardPage
               user={user}
@@ -505,6 +513,7 @@ export default function App() {
           {page === 'loyalty' && <LoyaltyAdminPage currencySymbol={sym} />}
           {page === 'reports' && <ReportsPage company={company} />}
           {page === 'settings' && <SettingsPage user={user} company={company} onCompanyUpdated={loadCompany} />}
+          </Suspense>
         </main>
       </div>
 
