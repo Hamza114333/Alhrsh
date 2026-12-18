@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { seedIfEmpty } from './db.js';
-import { scheduleMongoAutoSync } from './mongoSync.js';
+import { restoreFromMongo, scheduleMongoAutoSync } from './mongoSync.js';
 import authRoutes from './routes/authRoutes.js';
 import catalogRoutes from './routes/catalogRoutes.js';
 import priceListRoutes from './routes/priceListRoutes.js';
@@ -16,10 +16,24 @@ import adminRoutes from './routes/adminRoutes.js';
 import loyaltyRoutes from './routes/loyaltyRoutes.js';
 import plumberPortalRoutes from './routes/plumberPortalRoutes.js';
 
-const __filename = fileURLToPath(import.meta.url);
+const __filename = import.meta.url
+  ? fileURLToPath(import.meta.url)
+  : path.resolve(process.cwd(), 'backend', 'index.js');
 const __dirname = path.dirname(__filename);
 
 seedIfEmpty();
+
+const isServerlessRuntime = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+let serverlessMongoBootPromise = null;
+function ensureServerlessMongoBootstrap() {
+  if (!isServerlessRuntime || !process.env.MONGODB_URI) return Promise.resolve();
+  if (!serverlessMongoBootPromise) {
+    serverlessMongoBootPromise = restoreFromMongo(null).catch((err) => {
+      console.warn('Serverless MongoDB initial restore skipped:', err.message);
+    });
+  }
+  return serverlessMongoBootPromise;
+}
 
 export const app = express();
 const PORT = Number(process.env.PORT || 3001);
@@ -53,7 +67,8 @@ app.use(
 app.use(express.json({ limit: '15mb' }));
 
 // Trigger debounced MongoDB cloud sync after mutating API operations (when Auto-Sync is enabled)
-app.use('/api', (req, res, next) => {
+app.use('/api', async (req, res, next) => {
+  await ensureServerlessMongoBootstrap();
   if (['POST', 'PUT', 'DELETE'].includes(req.method) && !req.path.startsWith('/admin/mongodb') && !req.path.startsWith('/auth/login')) {
     res.on('finish', () => {
       if (res.statusCode >= 200 && res.statusCode < 400) {
@@ -112,7 +127,7 @@ export function startServer(port = PORT) {
   });
 }
 
-if (process.argv[1] === __filename) {
+if (import.meta.url && process.argv[1] === __filename) {
   app.listen(PORT, () => {
     console.log(`ALHRSH Billing & Quotation System API running at http://localhost:${PORT}`);
   });

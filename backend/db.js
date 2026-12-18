@@ -8,12 +8,17 @@ import { POPULAR_PRODUCT_LINES, syncPopularOfficialLists } from './popularData.j
 import { DEFAULT_ROLES } from './permissions.js';
 import { REWARD_MILESTONES_DEFAULTS, recalculatePlumberLoyalty } from './loyaltyEngine.js';
 
-const __filename = fileURLToPath(import.meta.url);
+const __filename = import.meta.url
+  ? fileURLToPath(import.meta.url)
+  : path.resolve(process.cwd(), 'backend', 'db.js');
 const __dirname = path.dirname(__filename);
 
-export const DATA_DIR = process.env.ALHRSH_DATA_DIR ? path.join(process.env.ALHRSH_DATA_DIR, 'data') : path.join(__dirname, 'data');
-export const UPLOAD_DIR = process.env.ALHRSH_DATA_DIR
-  ? path.join(process.env.ALHRSH_DATA_DIR, 'uploads', 'pricelists')
+const isServerlessRuntime = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+const effectiveDataRoot = process.env.ALHRSH_DATA_DIR || (isServerlessRuntime ? '/tmp/alhrsh' : null);
+
+export const DATA_DIR = effectiveDataRoot ? path.join(effectiveDataRoot, 'data') : path.join(__dirname, 'data');
+export const UPLOAD_DIR = effectiveDataRoot
+  ? path.join(effectiveDataRoot, 'uploads', 'pricelists')
   : path.join(__dirname, 'uploads', 'pricelists');
 export const DB_PATH = path.join(DATA_DIR, 'alhrsh.db');
 

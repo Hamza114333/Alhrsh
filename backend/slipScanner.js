@@ -2,8 +2,8 @@ import { createRequire } from 'node:module';
 import { createWorker } from 'tesseract.js';
 import { calcDiscountedUnitPrice, resolveCurrentDiscount, roundMoney } from './pricingHelper.js';
 
-const require = createRequire(import.meta.url);
-const engData = require('@tesseract.js-data/eng');
+const reqFn = typeof require === 'function' ? require : createRequire(import.meta.url);
+const engData = reqFn('@tesseract.js-data/eng');
 
 const STOP_WORDS = new Set([
   'pcs', 'pc', 'piece', 'pieces', 'nos', 'no', 'qty', 'length', 'lengths', 'len', 'mtr', 'meter', 'meters',

@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const __filename = fileURLToPath(import.meta.url);
+const __filename = import.meta.url
+  ? fileURLToPath(import.meta.url)
+  : path.resolve(process.cwd(), 'backend', 'auth.js');
 const __dirname = path.dirname(__filename);
 
 const SCRYPT_N = 16384;
@@ -15,9 +17,12 @@ function resolveTokenSecret() {
   if (process.env.ALHRSH_SECRET && process.env.ALHRSH_SECRET.trim().length >= 16) {
     return process.env.ALHRSH_SECRET.trim();
   }
+  const isServerlessRuntime = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
   const dataDir = process.env.ALHRSH_DATA_DIR
     ? path.join(process.env.ALHRSH_DATA_DIR, 'data')
-    : path.join(__dirname, 'data');
+    : isServerlessRuntime
+      ? '/tmp/alhrsh/data'
+      : path.join(__dirname, 'data');
   const secretFile = path.join(dataDir, '.auth_secret');
   try {
     fs.mkdirSync(dataDir, { recursive: true });
