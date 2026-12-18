@@ -1,3 +1,4 @@
+import { getEnvMongoUri } from './env.js';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,6 +28,40 @@ export const DB_PATH = path.join(DATA_DIR, 'alhrsh.db');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
+const dirtyTables = new Set();
+let suppressDirtyTracking = false;
+
+function extractMutatedTables(sql) {
+  const out = [];
+  const matches = String(sql || '').matchAll(
+    /\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|REPLACE\s+INTO)\s+["`[]?([a-zA-Z_][a-zA-Z0-9_]*)["`\]]?/gi
+  );
+  for (const m of matches) {
+    if (m[1]) out.push(m[1].toLowerCase());
+  }
+  return out;
+}
+
+export function setSuppressDirtyTracking(val) {
+  suppressDirtyTracking = Boolean(val);
+}
+
+export function peekDirtyTables() {
+  return [...dirtyTables];
+}
+
+export function clearDirtyTables(names = null) {
+  if (!names) {
+    dirtyTables.clear();
+    return;
+  }
+  for (const n of names) dirtyTables.delete(n);
+}
+
+export function isMongoPrimaryMode() {
+  return Boolean(getEnvMongoUri());
+}
+
 function sanitizeParams(args) {
   const flat = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
   return flat.map((v) => {
@@ -43,11 +78,24 @@ class SqliteCompat {
     this.filePath = filePath;
     this.readOnly = readOnly;
     this._inTx = false;
+    this._txDirty = new Set();
     this._closed = false;
 
     const existing = filePath && fs.existsSync(filePath) ? fs.readFileSync(filePath) : null;
     this.raw = existing && existing.length > 0 ? new SqlModule.Database(existing) : new SqlModule.Database();
     this.raw.run('PRAGMA foreign_keys = ON;');
+  }
+
+  _recordMutation(sql) {
+    if (suppressDirtyTracking || this.readOnly) return;
+    const touched = extractMutatedTables(sql);
+    for (const tbl of touched) {
+      if (this._inTx) {
+        this._txDirty.add(tbl);
+      } else {
+        dirtyTables.add(tbl);
+      }
+    }
   }
 
   _maybePersist() {
@@ -77,13 +125,16 @@ class SqliteCompat {
     if (!trimmed) return;
     if (/^BEGIN(?:\s+(?:DEFERRED|IMMEDIATE|EXCLUSIVE|TRANSACTION))?;?$/i.test(trimmed)) {
       this._inTx = true;
+      this._txDirty.clear();
       this.raw.exec(trimmed);
       return;
     }
     if (/^(?:COMMIT|END)(?:\s+TRANSACTION)?;?$/i.test(trimmed)) {
       try {
         this.raw.exec(trimmed);
+        for (const tbl of this._txDirty) dirtyTables.add(tbl);
       } finally {
+        this._txDirty.clear();
         this._inTx = false;
       }
       this.persist();
@@ -93,11 +144,13 @@ class SqliteCompat {
       try {
         this.raw.exec(trimmed);
       } finally {
+        this._txDirty.clear();
         this._inTx = false;
       }
       return;
     }
     this.raw.exec(trimmed);
+    this._recordMutation(trimmed);
     if (!/^\s*(?:SELECT|PRAGMA\s+(?:table_info|foreign_keys|journal_mode))/i.test(trimmed)) {
       this._maybePersist();
     }
@@ -128,6 +181,7 @@ class SqliteCompat {
         } finally {
           idStmt.free();
         }
+        self._recordMutation(sql);
         self._maybePersist();
         return { changes, lastInsertRowid };
       },
@@ -146,7 +200,10 @@ class SqliteCompat {
         } finally {
           stmt.free();
         }
-        if (isMutatingSelect) self._maybePersist();
+        if (isMutatingSelect) {
+          self._recordMutation(sql);
+          self._maybePersist();
+        }
         return row;
       },
       all(...args) {
@@ -161,7 +218,10 @@ class SqliteCompat {
         } finally {
           stmt.free();
         }
-        if (isMutatingSelect) self._maybePersist();
+        if (isMutatingSelect) {
+          self._recordMutation(sql);
+          self._maybePersist();
+        }
         return rows;
       },
     };
@@ -199,7 +259,23 @@ export async function ensureDbReady() {
     dbInitPromise = (async () => {
       const SqlModule = await initSqlEngine();
       if (!db) {
-        db = new SqliteCompat(SqlModule, DB_PATH);
+        // When MONGODB_URI is active, run in-memory engine backed directly by MongoDB (and preload existing local DB once if present for seamless migration)
+        const mongoPrimary = isMongoPrimaryMode();
+        const diskPath = mongoPrimary ? null : DB_PATH;
+        db = new SqliteCompat(SqlModule, diskPath);
+        if (mongoPrimary && fs.existsSync(DB_PATH)) {
+          try {
+            const legacyBytes = fs.readFileSync(DB_PATH);
+            if (legacyBytes.length > 0) {
+              db.close();
+              db = new SqliteCompat(SqlModule, null);
+              db.raw = new SqlModule.Database(legacyBytes);
+              db.raw.run('PRAGMA foreign_keys = ON;');
+            }
+          } catch {
+            // Fallback to clean memory seed
+          }
+        }
         db.exec('PRAGMA foreign_keys = ON;');
       }
       if (!dbSeeded) {

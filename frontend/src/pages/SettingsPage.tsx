@@ -26,6 +26,8 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
   const [mongoConfig, setMongoConfig] = useState<{
     masked_uri: string;
     has_uri: boolean;
+    source?: string;
+    active_mode?: string;
     db_name: string;
     atlas_project_url: string;
     auto_sync: boolean;
@@ -94,7 +96,7 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
 
   async function loadMongoStatus() {
     if (!isAdmin) return;
-    const res = await apiFetch<{ config: any }>('/api/admin/mongodb/status');
+    const res = await apiFetch<{ config: any }>('/api/mongodb/status');
     setMongoConfig(res.config);
     setMongoDbName(res.config.db_name || 'alhrsh');
     setMongoAtlasUrl(
@@ -244,7 +246,7 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
       if (mongoUriInput.trim()) {
         payload.mongodb_uri = mongoUriInput.trim();
       }
-      const res = await apiFetch<{ config: any }>('/api/admin/mongodb/config', {
+      const res = await apiFetch<{ config: any }>('/api/mongodb/config', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
@@ -263,7 +265,7 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
     setMsg('');
     setMongoBusy(true);
     try {
-      const res = await apiFetch<{ db_name: string; collection_count: number }>('/api/admin/mongodb/test', {
+      const res = await apiFetch<{ db_name: string; collection_count: number }>('/api/mongodb/test', {
         method: 'POST',
         body: JSON.stringify({
           mongodb_uri: mongoUriInput.trim() || undefined,
@@ -284,7 +286,7 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
     setMongoBusy(true);
     try {
       if (mongoUriInput.trim()) {
-        await apiFetch('/api/admin/mongodb/config', {
+        await apiFetch('/api/mongodb/config', {
           method: 'POST',
           body: JSON.stringify({
             mongodb_uri: mongoUriInput.trim(),
@@ -295,7 +297,7 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
         });
         setMongoUriInput('');
       }
-      const res = await apiFetch<{ db_name: string; counts: Record<string, number>; config: any }>('/api/admin/mongodb/sync', {
+      const res = await apiFetch<{ db_name: string; counts: Record<string, number>; config: any }>('/api/mongodb/sync', {
         method: 'POST',
       });
       setMongoConfig(res.config);
@@ -315,7 +317,7 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
     setMsg('');
     setMongoBusy(true);
     try {
-      const res = await apiFetch<{ db_name: string; counts: Record<string, number>; config: any }>('/api/admin/mongodb/restore', {
+      const res = await apiFetch<{ db_name: string; counts: Record<string, number>; config: any }>('/api/mongodb/restore', {
         method: 'POST',
       });
       setMongoConfig(res.config);
@@ -756,8 +758,23 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
             </div>
 
             <form onSubmit={saveMongoConfig} className="p-6 space-y-4">
-              <div className="bg-blue-50 border border-blue-200 rounded-lg p-3.5 text-xs text-blue-900 space-y-1">
-                <div className="font-semibold">How to copy your Connection String from MongoDB Atlas:</div>
+              <div className="bg-blue-50 border border-blue-200 rounded-lg p-3.5 text-xs text-blue-900 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold">How to connect MongoDB Atlas (.env or UI):</div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                      mongoConfig?.has_uri
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                        : 'bg-amber-100 text-amber-800 border border-amber-300'
+                    }`}
+                  >
+                    {mongoConfig?.source === 'env'
+                      ? 'MongoDB Primary (.env Active)'
+                      : mongoConfig?.has_uri
+                        ? 'MongoDB Connected (Settings)'
+                        : 'Waiting for MONGODB_URI in .env / Settings'}
+                  </span>
+                </div>
                 <div>
                   1. Open your Atlas Project -&gt; <strong>Database</strong> -&gt; click <strong>Connect</strong> on your cluster -&gt; choose <strong>Drivers (Node.js)</strong>.
                 </div>

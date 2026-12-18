@@ -4,7 +4,14 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { DATA_DIR, DB_PATH, exportDbBackup, getDb, inspectSqliteBackupTables, logAudit, reopenDb } from '../db.js';
 import { requireAuth, requirePermission, requireRole } from '../middleware.js';
-import { getMongoConfig, restoreFromMongo, syncAllToMongo, testMongoConnection, validateMongoUri } from '../mongoSync.js';
+import {
+  getMongoStatus,
+  listMongoCollections,
+  restoreMongo,
+  saveMongoConfig,
+  syncMongo,
+  testMongo,
+} from '../controllers/mongodbController.js';
 
 const router = express.Router();
 
@@ -146,67 +153,11 @@ router.post('/restore-db', requireAuth, requireRole('Admin'), uploadRestore.sing
 });
 
 // ==================== MONGODB ATLAS CLOUD SYNC & BACKUP ====================
-router.get('/mongodb/status', requireAuth, requireRole('Admin'), (req, res) => {
-  res.json({ config: getMongoConfig() });
-});
-
-router.post('/mongodb/config', requireAuth, requireRole('Admin'), (req, res) => {
-  const { mongodb_uri, mongodb_db_name, mongodb_atlas_project_url, mongodb_auto_sync } = req.body || {};
-  const db = getDb();
-  const cur = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
-
-  let nextUri = cur.mongodb_uri || '';
-  if (mongodb_uri !== undefined && String(mongodb_uri).trim() !== '' && !String(mongodb_uri).includes('****')) {
-    const errMsg = validateMongoUri(mongodb_uri);
-    if (errMsg) return res.status(400).json({ error: errMsg });
-    nextUri = String(mongodb_uri).trim();
-  } else if (mongodb_uri === '') {
-    nextUri = '';
-  }
-
-  const nextDbName = (mongodb_db_name !== undefined ? String(mongodb_db_name).trim() : cur.mongodb_db_name) || 'alhrsh';
-  const nextAtlasUrl =
-    mongodb_atlas_project_url !== undefined ? String(mongodb_atlas_project_url).trim() : cur.mongodb_atlas_project_url || '';
-  const nextAutoSync =
-    mongodb_auto_sync !== undefined ? (mongodb_auto_sync ? 1 : 0) : cur.mongodb_auto_sync ?? 0;
-
-  db.prepare(
-    `UPDATE company_settings
-     SET mongodb_uri = ?, mongodb_db_name = ?, mongodb_atlas_project_url = ?, mongodb_auto_sync = ?, updated_at = datetime('now')
-     WHERE id = 1`
-  ).run(nextUri, nextDbName, nextAtlasUrl, nextAutoSync);
-
-  logAudit(req.user, 'UPDATE_MONGODB_CONFIG', 'system', 'mongodb', `Updated MongoDB configuration (DB: ${nextDbName}, Auto-Sync: ${nextAutoSync ? 'ON' : 'OFF'})`);
-  res.json({ ok: true, config: getMongoConfig() });
-});
-
-router.post('/mongodb/test', requireAuth, requireRole('Admin'), async (req, res) => {
-  const { mongodb_uri, mongodb_db_name } = req.body || {};
-  const uriToUse = mongodb_uri && !String(mongodb_uri).includes('****') ? mongodb_uri : undefined;
-  try {
-    const result = await testMongoConnection(uriToUse, mongodb_db_name);
-    res.json(result);
-  } catch (err) {
-    res.status(400).json({ error: `MongoDB connection failed: ${err.message}` });
-  }
-});
-
-router.post('/mongodb/sync', requireAuth, requireRole('Admin'), async (req, res) => {
-  try {
-    const result = await syncAllToMongo(req.user);
-    res.json({ ...result, config: getMongoConfig() });
-  } catch (err) {
-    res.status(400).json({ error: `MongoDB sync failed: ${err.message}`, config: getMongoConfig() });
-  }
-});
-
-router.post('/mongodb/restore', requireAuth, requireRole('Admin'), async (req, res) => {
-  try {
-    const result = await restoreFromMongo(req.user);
-    res.json({ ...result, config: getMongoConfig() });
-  } catch (err) {
-    res.status(400).json({ error: `MongoDB restore failed: ${err.message}` });
-  }
-});
+router.get('/mongodb/status', requireAuth, requireRole('Admin'), getMongoStatus);
+router.post('/mongodb/config', requireAuth, requireRole('Admin'), saveMongoConfig);
+router.post('/mongodb/test', requireAuth, requireRole('Admin'), testMongo);
+router.post('/mongodb/sync', requireAuth, requireRole('Admin'), syncMongo);
+router.post('/mongodb/restore', requireAuth, requireRole('Admin'), restoreMongo);
+router.get('/mongodb/collections', requireAuth, requireRole('Admin'), listMongoCollections);
 
 export default router;

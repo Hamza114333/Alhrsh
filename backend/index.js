@@ -1,10 +1,12 @@
+import './env.js';
 import express from 'express';
 import cors from 'cors';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { getEnvMongoUri } from './env.js';
 import { ensureDbReady } from './db.js';
-import { bootstrapMongoState, scheduleMongoAutoSync } from './mongoSync.js';
+import { bootstrapMongoState, refreshFromMongoIfStaleOnServerless, scheduleMongoAutoSync } from './mongoSync.js';
 import authRoutes from './routes/authRoutes.js';
 import catalogRoutes from './routes/catalogRoutes.js';
 import priceListRoutes from './routes/priceListRoutes.js';
@@ -15,23 +17,23 @@ import reportRoutes from './routes/reportRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import loyaltyRoutes from './routes/loyaltyRoutes.js';
 import plumberPortalRoutes from './routes/plumberPortalRoutes.js';
+import mongodbRoutes from './routes/mongodbRoutes.js';
 
 const __filename = import.meta.url
   ? fileURLToPath(import.meta.url)
   : path.resolve(process.cwd(), 'backend', 'index.js');
 const __dirname = path.dirname(__filename);
 
-const isServerlessRuntime = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
 let bootPromise = null;
 export async function ensureAppReady() {
   if (!bootPromise) {
     bootPromise = (async () => {
       await ensureDbReady();
-      if (isServerlessRuntime && process.env.MONGODB_URI) {
+      if (getEnvMongoUri()) {
         try {
           await bootstrapMongoState();
         } catch (err) {
-          console.warn('Serverless MongoDB bootstrap skipped:', err.message);
+          console.warn('MongoDB initial bootstrap skipped:', err.message);
         }
       }
     })().catch((err) => {
@@ -73,14 +75,21 @@ app.use(
 );
 app.use(express.json({ limit: '15mb' }));
 
-// Ensure SQLite WASM + schema + serverless Mongo state ready, and trigger debounced sync after mutations
+// Ensure database engine + MongoDB Atlas state are ready, and flush dirty collections after mutations
 app.use('/api', async (req, res, next) => {
   try {
     await ensureAppReady();
+    if (req.path !== '/health') {
+      await refreshFromMongoIfStaleOnServerless();
+    }
   } catch (err) {
     return next(err);
   }
-  if (['POST', 'PUT', 'DELETE'].includes(req.method) && !req.path.startsWith('/admin/mongodb') && !req.path.startsWith('/auth/login')) {
+  if (
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
+    !req.path.startsWith('/admin/mongodb') &&
+    !req.path.startsWith('/mongodb')
+  ) {
     res.on('finish', () => {
       if (res.statusCode >= 200 && res.statusCode < 400) {
         scheduleMongoAutoSync();
@@ -91,7 +100,12 @@ app.use('/api', async (req, res, next) => {
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, system: 'ALHRSH Billing & Quotation System', time: new Date().toISOString() });
+  res.json({
+    ok: true,
+    system: 'ALHRSH Billing & Quotation System',
+    storage: getEnvMongoUri() ? 'mongodb' : 'local_fallback',
+    time: new Date().toISOString(),
+  });
 });
 
 app.use('/api/auth', authRoutes);
@@ -102,6 +116,7 @@ app.use('/api/billing', billingRoutes);
 app.use('/api/comparisons', comparisonRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/mongodb', mongodbRoutes);
 app.use('/api/loyalty', loyaltyRoutes);
 app.use('/api/plumber', plumberPortalRoutes);
 
