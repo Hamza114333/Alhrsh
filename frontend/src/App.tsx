@@ -19,8 +19,9 @@ import {
   Gift,
   Crown,
   ReceiptText,
+  KeyRound,
 } from 'lucide-react';
-import { apiFetch, setToken } from './api';
+import { apiFetch, HAS_EXTERNAL_API, setToken } from './api';
 import { hasAnyPermission, hasPermission } from './permissions';
 import { appStore, DEFAULT_COMPANY, useAppStore } from './store/appStore';
 import { LineItemDraft, User } from './types';
@@ -79,6 +80,48 @@ export default function App() {
     items: LineItemDraft[];
   } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showPwdModal, setShowPwdModal] = useState(false);
+  const [pwdForm, setPwdForm] = useState({ current_password: '', new_password: '', confirm_password: '' });
+  const [pwdErr, setPwdErr] = useState('');
+  const [pwdSuccess, setPwdSuccess] = useState('');
+  const [pwdBusy, setPwdBusy] = useState(false);
+
+  async function handleChangePasswordSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setPwdErr('');
+    setPwdSuccess('');
+    if (pwdForm.new_password.length < 6) {
+      setPwdErr('New password must be at least 6 characters.');
+      return;
+    }
+    if (pwdForm.new_password !== pwdForm.confirm_password) {
+      setPwdErr('New password and confirmation do not match.');
+      return;
+    }
+    setPwdBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; token?: string }>('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          current_password: pwdForm.current_password,
+          new_password: pwdForm.new_password,
+        }),
+      });
+      if (HAS_EXTERNAL_API && res.token) {
+        setToken(res.token);
+      }
+      setPwdSuccess('Password updated and previous sessions invalidated.');
+      setPwdForm({ current_password: '', new_password: '', confirm_password: '' });
+      setTimeout(() => {
+        setShowPwdModal(false);
+        setPwdSuccess('');
+      }, 1200);
+    } catch (err: any) {
+      setPwdErr(err.message || 'Password update failed');
+    } finally {
+      setPwdBusy(false);
+    }
+  }
 
   async function loadCompany() {
     try {
@@ -240,13 +283,26 @@ export default function App() {
                 {user.plumber?.plumber_code || 'Plumber Member'}
               </div>
             </div>
-            <button
-              onClick={handleLogout}
-              className="w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/15 text-slate-200 py-2 rounded-lg text-xs font-medium transition cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
+            <div className="space-y-1.5">
+              <button
+                onClick={() => {
+                  setPwdErr('');
+                  setPwdSuccess('');
+                  setShowPwdModal(true);
+                }}
+                className="w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/15 text-slate-200 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Change Password
+              </button>
+              <button
+                onClick={handleLogout}
+                className="w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/15 text-slate-200 py-2 rounded-lg text-xs font-medium transition cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            </div>
           </div>
         </aside>
 
@@ -338,13 +394,26 @@ export default function App() {
             <div className="text-xs font-semibold text-white truncate">{user.full_name}</div>
             <div className="text-[11px] text-blue-200">{user.role}</div>
           </div>
-          <button
-            onClick={handleLogout}
-            className="w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/15 text-slate-200 py-2 rounded-lg text-xs font-medium transition cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign Out
-          </button>
+          <div className="space-y-1.5">
+            <button
+              onClick={() => {
+                setPwdErr('');
+                setPwdSuccess('');
+                setShowPwdModal(true);
+              }}
+              className="w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/15 text-slate-200 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Change Password
+            </button>
+            <button
+              onClick={handleLogout}
+              className="w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/15 text-slate-200 py-2 rounded-lg text-xs font-medium transition cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -438,6 +507,65 @@ export default function App() {
           {page === 'settings' && <SettingsPage user={user} company={company} onCompanyUpdated={loadCompany} />}
         </main>
       </div>
+
+      {showPwdModal && (
+        <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4 no-print">
+          <div className="bg-white rounded-xl max-w-sm w-full shadow-xl overflow-hidden">
+            <div className="px-5 py-4 bg-navy-900 text-white flex justify-between items-center">
+              <h3 className="font-semibold text-sm flex items-center gap-2">
+                <KeyRound className="w-4 h-4" /> Change Password
+              </h3>
+              <button onClick={() => setShowPwdModal(false)} className="text-slate-300 hover:text-white cursor-pointer">
+                ✕
+              </button>
+            </div>
+            <form onSubmit={handleChangePasswordSubmit} className="p-5 space-y-3.5">
+              {pwdErr && <div className="text-xs bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg">{pwdErr}</div>}
+              {pwdSuccess && <div className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-700 px-3 py-2 rounded-lg">{pwdSuccess}</div>}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Current Password</label>
+                <input
+                  type="password"
+                  required
+                  value={pwdForm.current_password}
+                  onChange={(e) => setPwdForm({ ...pwdForm, current_password: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">New Password (min 6 chars)</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={pwdForm.new_password}
+                  onChange={(e) => setPwdForm({ ...pwdForm, new_password: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Confirm New Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={pwdForm.confirm_password}
+                  onChange={(e) => setPwdForm({ ...pwdForm, confirm_password: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowPwdModal(false)} className="px-4 py-2 text-xs border rounded-lg cursor-pointer">
+                  Cancel
+                </button>
+                <button type="submit" disabled={pwdBusy} className="px-4 py-2 text-xs bg-navy-800 hover:bg-navy-900 text-white rounded-lg font-medium cursor-pointer disabled:opacity-60">
+                  {pwdBusy ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

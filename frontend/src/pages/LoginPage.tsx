@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, User as UserIcon, AlertCircle } from 'lucide-react';
+import { Lock, User as UserIcon, AlertCircle, Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { apiFetch, HAS_EXTERNAL_API, setToken } from '../api';
 import { User } from '../types';
 
@@ -10,17 +10,23 @@ interface Props {
 export default function LoginPage({ onLogin }: Props) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [capsLockOn, setCapsLockOn] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!username.trim() || !password) {
+      setError('Please enter your username (or Plumber ID) and password.');
+      return;
+    }
     setError('');
     setLoading(true);
     try {
       const data = await apiFetch<{ token?: string; user: User }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username: username.trim(), password }),
       });
       setToken(HAS_EXTERNAL_API ? data.token || null : null);
       onLogin(data.user);
@@ -31,10 +37,10 @@ export default function LoginPage({ onLogin }: Props) {
     }
   }
 
-  function fillDemo(u: string, p: string) {
-    setUsername(u);
-    setPassword(p);
-    setError('');
+  function handlePasswordKeyCheck(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (typeof e.getModifierState === 'function') {
+      setCapsLockOn(e.getModifierState('CapsLock'));
+    }
   }
 
   return (
@@ -49,18 +55,18 @@ export default function LoginPage({ onLogin }: Props) {
             />
             <div>
               <h1 className="text-xl font-bold tracking-tight">ALHRSH</h1>
-              <p className="text-xs text-blue-200">Billing &amp; Quotation System</p>
+              <p className="text-xs text-blue-200">Billing, Quotation &amp; Loyalty System</p>
             </div>
           </div>
           <p className="text-sm text-slate-300 mt-3">
-            Sanitary &amp; Electrical Billing, Universal Matching &amp; Brand Price Comparison
+            Sanitary &amp; Electrical Billing, Universal Matching, Brand Comparison &amp; Plumber Portal
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-8 space-y-5">
+        <form onSubmit={handleSubmit} className="p-8 space-y-5" autoComplete="on">
           {error && (
-            <div className="flex items-center gap-2 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0" />
+            <div className="flex items-start gap-2 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
@@ -71,6 +77,9 @@ export default function LoginPage({ onLogin }: Props) {
               <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
               <input
                 type="text"
+                name="username"
+                autoComplete="username"
+                autoFocus
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="Enter username or Plumber ID (e.g. PLB-1001)"
@@ -85,14 +94,29 @@ export default function LoginPage({ onLogin }: Props) {
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
+                name="password"
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password"
+                onKeyUp={handlePasswordKeyCheck}
+                onKeyDown={handlePasswordKeyCheck}
+                placeholder="Enter your password"
                 required
-                className="w-full pl-10 pr-3.5 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+                className="w-full pl-10 pr-10 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
               />
+              <button
+                type="button"
+                onClick={() => setShowPassword((s) => !s)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
+            {capsLockOn && (
+              <p className="text-xs text-amber-700 mt-1">Caps Lock is active.</p>
+            )}
           </div>
 
           <button
@@ -100,40 +124,15 @@ export default function LoginPage({ onLogin }: Props) {
             disabled={loading}
             className="w-full bg-navy-800 hover:bg-navy-900 text-white font-semibold py-2.5 rounded-lg text-sm transition cursor-pointer disabled:opacity-60"
           >
-            {loading ? 'Signing in...' : 'Sign In'}
+            {loading ? 'Verifying Credentials...' : 'Sign In Securely'}
           </button>
 
-          <div className="pt-4 border-t border-slate-100">
-            <p className="text-xs text-slate-500 mb-2 font-medium">Quick Sign-in Profiles:</p>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <button
-                type="button"
-                onClick={() => fillDemo('admin', 'admin123')}
-                className="text-xs py-1.5 px-2 rounded border border-slate-200 hover:bg-slate-50 text-slate-700 cursor-pointer"
-              >
-                Admin
-              </button>
-              <button
-                type="button"
-                onClick={() => fillDemo('manager', 'manager123')}
-                className="text-xs py-1.5 px-2 rounded border border-slate-200 hover:bg-slate-50 text-slate-700 cursor-pointer"
-              >
-                Manager
-              </button>
-              <button
-                type="button"
-                onClick={() => fillDemo('operator', 'operator123')}
-                className="text-xs py-1.5 px-2 rounded border border-slate-200 hover:bg-slate-50 text-slate-700 cursor-pointer"
-              >
-                Operator
-              </button>
-              <button
-                type="button"
-                onClick={() => fillDemo('ahmed', 'plumber123')}
-                className="text-xs py-1.5 px-2 rounded border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold cursor-pointer"
-              >
-                Plumber
-              </button>
+          <div className="pt-4 border-t border-slate-100 flex items-start gap-2 text-[11px] text-slate-500">
+            <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+            <div>
+              Secured with salted <code className="text-slate-700">scrypt</code> password hashing, HMAC-SHA256{' '}
+              <code className="text-slate-700">HttpOnly</code> sessions, and brute-force protection. Staff, Admin, and
+              Plumber accounts sign in from this portal.
             </div>
           </div>
         </form>

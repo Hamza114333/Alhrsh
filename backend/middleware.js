@@ -27,11 +27,19 @@ export function getSessionUser(req) {
   if (!payload) return null;
 
   const db = getDb();
-  const user = db.prepare('SELECT id, username, full_name, email, role, is_active FROM users WHERE id = ?').get(payload.id);
+  const user = db.prepare('SELECT id, username, full_name, email, role, is_active, token_version FROM users WHERE id = ?').get(payload.id);
   if (!user || !user.is_active) return null;
+  if (payload.tv !== undefined && Number(payload.tv) !== Number(user.token_version ?? 1)) {
+    return null;
+  }
 
   return {
-    ...user,
+    id: user.id,
+    username: user.username,
+    full_name: user.full_name,
+    email: user.email,
+    role: user.role,
+    is_active: user.is_active,
     permissions: resolveRolePermissions(db, user.role),
   };
 }

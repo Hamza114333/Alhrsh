@@ -466,6 +466,7 @@ export function initSchema() {
   ensureColumn('invoices', 'referral_code', 'TEXT');
   ensureColumn('invoices', 'eligible_sales_amount', 'REAL');
   ensureColumn('invoices', 'referral_verified', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('users', 'token_version', 'INTEGER NOT NULL DEFAULT 1');
 
   // Remove legacy CHECK(role IN (...)) constraint on users so custom roles work seamlessly
   const usersSqlRow = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get();

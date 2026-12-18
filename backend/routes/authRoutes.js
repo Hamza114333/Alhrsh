@@ -1,10 +1,44 @@
 import express from 'express';
 import { getDb, logAudit } from '../db.js';
-import { createToken, hashPassword, verifyPassword } from '../auth.js';
+import { createToken, hashPassword, needsRehash, verifyPassword } from '../auth.js';
 import { getSessionUser, requireAuth, requireRole } from '../middleware.js';
 import { AVAILABLE_PERMISSIONS, normalizePermissions, resolveRolePermissions } from '../permissions.js';
 
 const router = express.Router();
+
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_LOGIN_FAILURES = 6;
+const loginAttempts = new Map();
+
+function getRateLimitKey(req, identifier) {
+  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+  return `${ip}::${String(identifier || '').toLowerCase()}`;
+}
+
+function checkLoginRateLimit(key) {
+  const rec = loginAttempts.get(key);
+  if (!rec) return null;
+  const now = Date.now();
+  if (now - rec.firstAttemptAt > LOGIN_WINDOW_MS) {
+    loginAttempts.delete(key);
+    return null;
+  }
+  if (rec.failures >= MAX_LOGIN_FAILURES) {
+    const minsLeft = Math.max(1, Math.ceil((LOGIN_WINDOW_MS - (now - rec.firstAttemptAt)) / 60000));
+    return `Too many failed login attempts. Try again in ${minsLeft} minute(s).`;
+  }
+  return null;
+}
+
+function recordLoginFailure(key) {
+  const now = Date.now();
+  const rec = loginAttempts.get(key);
+  if (!rec || now - rec.firstAttemptAt > LOGIN_WINDOW_MS) {
+    loginAttempts.set(key, { failures: 1, firstAttemptAt: now });
+  } else {
+    rec.failures += 1;
+  }
+}
 
 router.post('/login', (req, res) => {
   const { username, password } = req.body || {};
@@ -13,6 +47,12 @@ router.post('/login', (req, res) => {
   }
   const db = getDb();
   const identifier = username.trim();
+  const rateKey = getRateLimitKey(req, identifier);
+  const blockedMsg = checkLoginRateLimit(rateKey);
+  if (blockedMsg) {
+    return res.status(429).json({ error: blockedMsg });
+  }
+
   let user = db.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)').get(identifier);
   if (!user) {
     user = db
@@ -24,9 +64,21 @@ router.post('/login', (req, res) => {
       .get(identifier, identifier);
   }
   if (!user || !user.is_active || !verifyPassword(password, user.password_hash)) {
+    recordLoginFailure(rateKey);
     return res.status(401).json({ error: 'Invalid credentials or inactive user' });
   }
-  const token = createToken({ id: user.id, username: user.username, role: user.role });
+
+  loginAttempts.delete(rateKey);
+  if (needsRehash(user.password_hash)) {
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), user.id);
+  }
+
+  const token = createToken({
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    tv: Number(user.token_version ?? 1),
+  });
   const permissions = resolveRolePermissions(db, user.role);
   const plumberProfile = user.role === 'Plumber'
     ? db.prepare('SELECT id, plumber_code, referral_code, membership_level, account_status FROM plumbers WHERE user_id = ?').get(user.id)
@@ -95,9 +147,28 @@ router.post('/change-password', requireAuth, (req, res) => {
   if (!verifyPassword(current_password, user.password_hash)) {
     return res.status(400).json({ error: 'Current password is incorrect' });
   }
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(new_password), req.user.id);
+  const nextTv = Number(user.token_version ?? 1) + 1;
+  db.prepare('UPDATE users SET password_hash = ?, token_version = ? WHERE id = ?').run(
+    hashPassword(new_password),
+    nextTv,
+    req.user.id
+  );
+  const refreshedToken = createToken({
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    tv: nextTv,
+  });
+  const isHttps = Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
+  res.cookie('alhrsh_session', refreshedToken, {
+    httpOnly: true,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+    path: '/',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
   logAudit(req.user, 'PASSWORD_CHANGE', 'user', req.user.id, `Changed password for ${req.user.username}`);
-  res.json({ ok: true });
+  res.json({ ok: true, token: refreshedToken });
 });
 
 // Roles & Permissions management (Admin only)
@@ -261,7 +332,9 @@ router.put('/users/:id', requireAuth, requireRole('Admin'), (req, res) => {
     if (String(password).length < 6) {
       return res.status(400).json({ error: 'Password must be at least 6 characters' });
     }
-    db.prepare('UPDATE users SET full_name = ?, email = ?, role = ?, is_active = ?, password_hash = ? WHERE id = ?').run(
+    db.prepare(
+      'UPDATE users SET full_name = ?, email = ?, role = ?, is_active = ?, password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?'
+    ).run(
       full_name ?? target.full_name,
       email ?? target.email,
       nextRole,
@@ -270,11 +343,16 @@ router.put('/users/:id', requireAuth, requireRole('Admin'), (req, res) => {
       id
     );
   } else {
-    db.prepare('UPDATE users SET full_name = ?, email = ?, role = ?, is_active = ? WHERE id = ?').run(
+    const nextActive = is_active !== undefined ? (is_active ? 1 : 0) : target.is_active;
+    const bumpVersion = nextActive === 0 || nextRole !== target.role ? 1 : 0;
+    db.prepare(
+      'UPDATE users SET full_name = ?, email = ?, role = ?, is_active = ?, token_version = COALESCE(token_version, 1) + ? WHERE id = ?'
+    ).run(
       full_name ?? target.full_name,
       email ?? target.email,
       nextRole,
-      is_active !== undefined ? (is_active ? 1 : 0) : target.is_active,
+      nextActive,
+      bumpVersion,
       id
     );
   }
