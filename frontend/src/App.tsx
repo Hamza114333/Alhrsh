@@ -1,0 +1,443 @@
+import React, { useEffect, useState } from 'react';
+import {
+  LayoutDashboard,
+  Receipt,
+  FileText,
+  GitCompareArrows,
+  History,
+  Layers,
+  Building,
+  FileSpreadsheet,
+  Users,
+  BarChart3,
+  Settings,
+  LogOut,
+  Menu,
+  X,
+  Wrench,
+  Award,
+  Gift,
+  Crown,
+  ReceiptText,
+} from 'lucide-react';
+import { apiFetch, setToken } from './api';
+import { hasAnyPermission, hasPermission } from './permissions';
+import { appStore, DEFAULT_COMPANY, useAppStore } from './store/appStore';
+import { LineItemDraft, User } from './types';
+import LoginPage from './pages/LoginPage';
+import DashboardPage from './pages/DashboardPage';
+import BillingPage from './pages/BillingPage';
+import QuotationsPage from './pages/QuotationsPage';
+import BrandComparisonPage from './pages/BrandComparisonPage';
+import HistoricalComparisonPage from './pages/HistoricalComparisonPage';
+import UniversalCatalogPage from './pages/UniversalCatalogPage';
+import BrandsPage from './pages/BrandsPage';
+import PriceListsPage from './pages/PriceListsPage';
+import CustomersPage from './pages/CustomersPage';
+import ReportsPage from './pages/ReportsPage';
+import SettingsPage from './pages/SettingsPage';
+import ShopItemsPage from './pages/ShopItemsPage';
+import LoyaltyAdminPage from './pages/LoyaltyAdminPage';
+import PlumberPortalPage from './pages/PlumberPortalPage';
+
+const NAV_ITEMS = [
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'loyalty', label: 'Plumber Loyalty & Rewards', icon: Award },
+  { id: 'billing', label: 'Quick Billing & Invoices', icon: Receipt },
+  { id: 'quotations', label: 'Quotations', icon: FileText },
+  { id: 'brand-comparison', label: 'Brand Comparison', icon: GitCompareArrows },
+  { id: 'historical-comparison', label: 'Historical Rates', icon: History },
+  { id: 'universal-catalog', label: 'Universal Catalog (UPC)', icon: Layers },
+  { id: 'brands', label: 'Brands & Products', icon: Building },
+  { id: 'shop-items', label: 'Shop Items (Hardware)', icon: Wrench },
+  { id: 'pricelists', label: 'Price Lists & Excel', icon: FileSpreadsheet },
+  { id: 'customers', label: 'Customers', icon: Users },
+  { id: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
+  { id: 'settings', label: 'Settings & Admin', icon: Settings },
+];
+
+const PLUMBER_NAV_ITEMS: Array<{
+  id: 'dashboard' | 'rewards' | 'membership' | 'referrals';
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'dashboard', label: 'Personal Dashboard', icon: LayoutDashboard },
+  { id: 'rewards', label: 'Reward Milestones', icon: Gift },
+  { id: 'membership', label: 'Membership Levels', icon: Crown },
+  { id: 'referrals', label: 'My Referrals & Points', icon: ReceiptText },
+];
+
+export default function App() {
+  const { user, checkingAuth, company } = useAppStore();
+  const [page, setPage] = useState<string>('dashboard');
+  const [plumberSection, setPlumberSection] = useState<'dashboard' | 'rewards' | 'membership' | 'referrals'>('dashboard');
+  const [compareQuotationId, setCompareQuotationId] = useState<number | null>(null);
+  const [autoOpenScanner, setAutoOpenScanner] = useState(false);
+  const [pendingSlipImport, setPendingSlipImport] = useState<{
+    target: 'billing' | 'quotations';
+    brandId: number;
+    items: LineItemDraft[];
+  } | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  async function loadCompany() {
+    try {
+      const res = await apiFetch<{ settings: typeof DEFAULT_COMPANY }>('/api/admin/settings');
+      if (res.settings) appStore.setCompany(res.settings);
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    apiFetch<{ authenticated: boolean; user: User | null }>('/api/auth/session')
+      .then((res) => {
+        if (res.authenticated && res.user) {
+          appStore.setUser(res.user);
+          return loadCompany();
+        }
+        setToken(null);
+        appStore.setUser(null);
+      })
+      .catch(() => {
+        setToken(null);
+        appStore.setUser(null);
+      })
+      .finally(() => appStore.setCheckingAuth(false));
+  }, []);
+
+  function handleLogin(u: User) {
+    appStore.setUser(u);
+    loadCompany();
+  }
+
+  function handleLogout() {
+    apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    setToken(null);
+    appStore.resetAll();
+    setPage('dashboard');
+    setPlumberSection('dashboard');
+  }
+
+  function isNavAllowed(navId: string, curUser: User | null): boolean {
+    if (!curUser) return false;
+    if (curUser.role === 'Plumber') return false;
+    if (curUser.role === 'Admin') return true;
+    switch (navId) {
+      case 'dashboard':
+        return true;
+      case 'loyalty':
+        return hasPermission(curUser, 'manage_loyalty');
+      case 'billing':
+        return hasPermission(curUser, 'create_invoices');
+      case 'quotations':
+        return hasPermission(curUser, 'manage_quotations');
+      case 'brand-comparison':
+      case 'historical-comparison':
+        return hasPermission(curUser, 'compare_rates');
+      case 'universal-catalog':
+        return hasAnyPermission(curUser, ['add_items', 'edit_items', 'delete_items', 'compare_rates']);
+      case 'brands':
+        return hasAnyPermission(curUser, ['add_items', 'edit_items', 'delete_items', 'import_pricelists']);
+      case 'shop-items':
+        return hasAnyPermission(curUser, ['add_items', 'edit_items', 'delete_items']);
+      case 'pricelists':
+        return hasPermission(curUser, 'import_pricelists');
+      case 'customers':
+        return hasPermission(curUser, 'manage_customers');
+      case 'reports':
+        return hasPermission(curUser, 'view_reports');
+      case 'settings':
+        return hasPermission(curUser, 'view_audit');
+      default:
+        return true;
+    }
+  }
+
+  const visibleNavItems = NAV_ITEMS.filter((item) => isNavAllowed(item.id, user));
+
+  useEffect(() => {
+    if (user && !isNavAllowed(page, user)) {
+      setPage(visibleNavItems[0]?.id || 'dashboard');
+    }
+  }, [user, page]);
+
+  function navigateTo(nextPage: string) {
+    if (!isNavAllowed(nextPage, user)) return;
+    setPage(nextPage);
+    setMobileMenuOpen(false);
+  }
+
+  if (checkingAuth) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-500 text-sm">
+        Initializing ALHRSH Billing &amp; Quotation System...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginPage onLogin={handleLogin} />;
+  }
+
+  const sym = company.currency_symbol || 'Rs.';
+
+  // ==================== DEDICATED PLUMBER PORTAL ====================
+  if (user.role === 'Plumber') {
+    return (
+      <div className="min-h-screen flex bg-slate-50">
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 bg-slate-900/50 z-40 lg:hidden no-print" onClick={() => setMobileMenuOpen(false)} />
+        )}
+        <aside
+          className={`fixed lg:static inset-y-0 left-0 z-50 w-64 bg-navy-900 text-white flex flex-col shrink-0 transition-transform duration-200 no-print ${
+            mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+          }`}
+        >
+          <div className="px-5 py-5 border-b border-white/10 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <img
+                src="/logo.png"
+                alt="ALHRSH Logo"
+                className="w-9 h-9 rounded-lg object-contain border border-blue-400/30 bg-[#0b1f3a]"
+              />
+              <div>
+                <div className="font-bold text-base tracking-tight leading-tight">ALHRSH</div>
+                <div className="text-[11px] text-emerald-300 font-medium">Plumber Loyalty Portal</div>
+              </div>
+            </div>
+            <button onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-300 hover:text-white cursor-pointer">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+            {PLUMBER_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = plumberSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setPlumberSection(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
+                    active ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="p-4 border-t border-white/10">
+            <div className="mb-3">
+              <div className="text-xs font-semibold text-white truncate">{user.full_name}</div>
+              <div className="text-[11px] text-emerald-300 font-mono">
+                {user.plumber?.plumber_code || 'Plumber Member'}
+              </div>
+            </div>
+            <button
+              onClick={handleLogout}
+              className="w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/15 text-slate-200 py-2 rounded-lg text-xs font-medium transition cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
+        </aside>
+
+        <div className="flex-1 flex flex-col min-w-0">
+          <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between no-print">
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => setMobileMenuOpen(true)}
+                className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-700 cursor-pointer"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <span className="text-sm font-semibold text-navy-900 truncate">
+                {company.company_name} — Plumber Portal
+              </span>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              {user.plumber?.plumber_code && (
+                <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono font-semibold">
+                  {user.plumber.plumber_code}
+                </span>
+              )}
+            </div>
+          </header>
+
+          <main className="flex-1 min-w-0 p-4 sm:p-6 max-w-[1400px] w-full mx-auto">
+            <PlumberPortalPage
+              activeSection={plumberSection}
+              currencySymbol={sym}
+              onNavigateSection={setPlumberSection}
+            />
+          </main>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex bg-slate-50">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 bg-slate-900/50 z-40 lg:hidden no-print" onClick={() => setMobileMenuOpen(false)} />
+      )}
+
+      {/* Navy Sidebar */}
+      <aside
+        className={`fixed lg:static inset-y-0 left-0 z-50 w-64 bg-navy-900 text-white flex flex-col shrink-0 transition-transform duration-200 no-print ${
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        }`}
+      >
+        <div className="px-5 py-5 border-b border-white/10 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <img
+              src="/logo.png"
+              alt="ALHRSH Logo"
+              className="w-9 h-9 rounded-lg object-contain border border-blue-400/30 bg-[#0b1f3a]"
+            />
+            <div>
+              <div className="font-bold text-base tracking-tight leading-tight">ALHRSH</div>
+              <div className="text-[11px] text-blue-200">Billing &amp; Quotation</div>
+            </div>
+          </div>
+          <button onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-300 hover:text-white cursor-pointer">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+          {visibleNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = page === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => navigateTo(item.id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
+                  active ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-white/10">
+          <div className="mb-3">
+            <div className="text-xs font-semibold text-white truncate">{user.full_name}</div>
+            <div className="text-[11px] text-blue-200">{user.role}</div>
+          </div>
+          <button
+            onClick={handleLogout}
+            className="w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/15 text-slate-200 py-2 rounded-lg text-xs font-medium transition cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between no-print">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-700 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <span className="text-sm font-semibold text-navy-900 truncate">{company.company_name}</span>
+          </div>
+          <div className="flex items-center gap-3 text-xs text-slate-500">
+            <span className="hidden sm:inline px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-medium">
+              {user.role}
+            </span>
+          </div>
+        </header>
+
+        <main className="flex-1 min-w-0 p-4 sm:p-6 max-w-[1500px] w-full mx-auto">
+          {page === 'dashboard' && (
+            <DashboardPage
+              user={user}
+              currencySymbol={sym}
+              onNavigate={navigateTo}
+              onOpenScanner={
+                hasAnyPermission(user, ['create_invoices', 'manage_quotations'])
+                  ? () => {
+                      setAutoOpenScanner(true);
+                      navigateTo('billing');
+                    }
+                  : undefined
+              }
+            />
+          )}
+          {page === 'billing' && (
+            <BillingPage
+              user={user}
+              company={company}
+              autoOpenScanner={autoOpenScanner}
+              onScannerAutoOpened={() => setAutoOpenScanner(false)}
+              pendingSlipImport={pendingSlipImport?.target === 'billing' ? pendingSlipImport : null}
+              onSlipImportConsumed={() => setPendingSlipImport(null)}
+              onSendSlipToQuotation={(brandId, items) => {
+                setPendingSlipImport({ target: 'quotations', brandId, items });
+                navigateTo('quotations');
+              }}
+            />
+          )}
+          {page === 'quotations' && (
+            <QuotationsPage
+              user={user}
+              company={company}
+              pendingSlipImport={pendingSlipImport?.target === 'quotations' ? pendingSlipImport : null}
+              onSlipImportConsumed={() => setPendingSlipImport(null)}
+              onSendSlipToBilling={(brandId, items) => {
+                setPendingSlipImport({ target: 'billing', brandId, items });
+                navigateTo('billing');
+              }}
+              onCompareBrand={(qId) => {
+                setCompareQuotationId(qId);
+                navigateTo('brand-comparison');
+              }}
+              onCompareHistory={(qId) => {
+                setCompareQuotationId(qId);
+                navigateTo('historical-comparison');
+              }}
+              onGoToBilling={() => navigateTo('billing')}
+            />
+          )}
+          {page === 'brand-comparison' && (
+            <BrandComparisonPage
+              initialQuotationId={compareQuotationId}
+              currencySymbol={sym}
+              onQuotationSaved={() => {}}
+            />
+          )}
+          {page === 'historical-comparison' && (
+            <HistoricalComparisonPage initialQuotationId={compareQuotationId} currencySymbol={sym} />
+          )}
+          {page === 'universal-catalog' && <UniversalCatalogPage user={user} currencySymbol={sym} />}
+          {page === 'brands' && <BrandsPage user={user} currencySymbol={sym} />}
+          {page === 'shop-items' && <ShopItemsPage user={user} currencySymbol={sym} />}
+          {page === 'pricelists' && <PriceListsPage user={user} currencySymbol={sym} />}
+          {page === 'customers' && <CustomersPage user={user} currencySymbol={sym} />}
+          {page === 'loyalty' && <LoyaltyAdminPage currencySymbol={sym} />}
+          {page === 'reports' && <ReportsPage company={company} />}
+          {page === 'settings' && <SettingsPage user={user} company={company} onCompanyUpdated={loadCompany} />}
+        </main>
+      </div>
+    </div>
+  );
+}

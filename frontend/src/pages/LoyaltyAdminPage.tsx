@@ -1,0 +1,1772 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Award,
+  BarChart3,
+  Camera,
+  CheckCircle2,
+  Coins,
+  Edit3,
+  Eye,
+  Filter,
+  Gift,
+  Plus,
+  Receipt,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  TrendingUp,
+  UserCheck,
+  UserPlus,
+  Users,
+  UserX,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { apiFetch } from '../api';
+import {
+  MembershipBadge,
+  MembershipDonutChart,
+  MonthlyPointsChart,
+  MonthlySalesBarChart,
+  PlumberAvatar,
+  RegistrationsTrendChart,
+  formatNumber,
+  formatRs,
+  resizeImageToDataUrl,
+} from '../components/LoyaltyHelpers';
+import {
+  MembershipLevel,
+  PlumberAccountStatus,
+  PlumberSummary,
+  ReferredSale,
+  RewardRedemption,
+} from '../types';
+import PlumberProfilePage from './PlumberProfilePage';
+
+interface Props {
+  currencySymbol?: string;
+}
+
+type AdminTab = 'overview' | 'plumbers' | 'sales' | 'redemptions';
+
+export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
+  const [tab, setTab] = useState<AdminTab>('overview');
+  const [selectedPlumberId, setSelectedPlumberId] = useState<number | null>(null);
+
+  // Overview state & filters
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [filterMonth, setFilterMonth] = useState('');
+  const [filterYear, setFilterYear] = useState('');
+  const [filterLevel, setFilterLevel] = useState('All');
+  const [dashData, setDashData] = useState<any>(null);
+  const [loadingDash, setLoadingDash] = useState(false);
+
+  // Plumbers directory state
+  const [plumbers, setPlumbers] = useState<PlumberSummary[]>([]);
+  const [plumberSearch, setPlumberSearch] = useState('');
+  const [plumberLevelFilter, setPlumberLevelFilter] = useState('All');
+  const [plumberStatusFilter, setPlumberStatusFilter] = useState('All');
+  const [plumberSort, setPlumberSort] = useState('sales_desc');
+
+  // Referred Sales state
+  const [sales, setSales] = useState<ReferredSale[]>([]);
+  const [salesSearch, setSalesSearch] = useState('');
+  const [salesPayFilter, setSalesPayFilter] = useState('All');
+  const [salesTxFilter, setSalesTxFilter] = useState('All');
+
+  // Redemptions state
+  const [redemptions, setRedemptions] = useState<RewardRedemption[]>([]);
+  const [redFilter, setRedFilter] = useState('All');
+
+  // Modals
+  const [plumberModalOpen, setPlumberModalOpen] = useState(false);
+  const [editingPlumber, setEditingPlumber] = useState<PlumberSummary | null>(null);
+  const [pForm, setPForm] = useState({
+    full_name: '',
+    mobile_number: '',
+    address: '',
+    profile_picture: '',
+    registration_date: new Date().toISOString().slice(0, 10),
+    account_status: 'Active' as PlumberAccountStatus,
+    username: '',
+    password: '',
+    plumber_code: '',
+    referral_code: '',
+    notes: '',
+  });
+
+  const [saleModalOpen, setSaleModalOpen] = useState(false);
+  const [editingSale, setEditingSale] = useState<ReferredSale | null>(null);
+  const [sForm, setSForm] = useState({
+    invoice_number: '',
+    invoice_date: new Date().toISOString().slice(0, 10),
+    customer_name: '',
+    customer_mobile: '',
+    plumber_id: '',
+    total_invoice_amount: '',
+    eligible_sales_amount: '',
+    payment_status: 'Paid' as 'Unpaid' | 'Partial' | 'Paid',
+    transaction_status: 'Verified' as 'Pending' | 'Verified' | 'Cancelled' | 'Returned',
+    verify_now: true,
+    is_genuine_referral: true,
+    notes: '',
+  });
+
+  const [reviewModal, setReviewModal] = useState<{ item: RewardRedemption; action: 'Approve' | 'Reject' } | null>(null);
+  const [reviewNotes, setReviewNotes] = useState('');
+
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+
+  async function loadDashboard() {
+    setLoadingDash(true);
+    try {
+      const qs = new URLSearchParams();
+      if (dateFrom) qs.set('date_from', dateFrom);
+      if (dateTo) qs.set('date_to', dateTo);
+      if (filterMonth) qs.set('month', filterMonth);
+      if (filterYear) qs.set('year', filterYear);
+      if (filterLevel && filterLevel !== 'All') qs.set('membership_level', filterLevel);
+      const res = await apiFetch(`/api/loyalty/dashboard?${qs.toString()}`);
+      setDashData(res);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoadingDash(false);
+    }
+  }
+
+  async function loadPlumbers() {
+    try {
+      const qs = new URLSearchParams();
+      if (plumberSearch.trim()) qs.set('q', plumberSearch.trim());
+      if (plumberLevelFilter !== 'All') qs.set('level', plumberLevelFilter);
+      if (plumberStatusFilter !== 'All') qs.set('status', plumberStatusFilter);
+      if (plumberSort) qs.set('sort', plumberSort);
+      const res = await apiFetch<{ plumbers: PlumberSummary[] }>(`/api/loyalty/plumbers?${qs.toString()}`);
+      setPlumbers(res.plumbers);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  async function loadSales() {
+    try {
+      const qs = new URLSearchParams();
+      if (salesSearch.trim()) qs.set('q', salesSearch.trim());
+      if (salesPayFilter !== 'All') qs.set('payment_status', salesPayFilter);
+      if (salesTxFilter !== 'All') qs.set('transaction_status', salesTxFilter);
+      const res = await apiFetch<{ sales: ReferredSale[] }>(`/api/loyalty/sales?${qs.toString()}`);
+      setSales(res.sales);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  async function loadRedemptions() {
+    try {
+      const qs = new URLSearchParams();
+      if (redFilter !== 'All') qs.set('status', redFilter);
+      const res = await apiFetch<{ redemptions: RewardRedemption[] }>(`/api/loyalty/redemptions?${qs.toString()}`);
+      setRedemptions(res.redemptions);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  useEffect(() => {
+    loadDashboard();
+  }, [dateFrom, dateTo, filterMonth, filterYear, filterLevel]);
+
+  useEffect(() => {
+    loadPlumbers();
+  }, [plumberSearch, plumberLevelFilter, plumberStatusFilter, plumberSort]);
+
+  useEffect(() => {
+    loadSales();
+  }, [salesSearch, salesPayFilter, salesTxFilter]);
+
+  useEffect(() => {
+    loadRedemptions();
+  }, [redFilter]);
+
+  async function refreshAll() {
+    await Promise.all([loadDashboard(), loadPlumbers(), loadSales(), loadRedemptions()]);
+  }
+
+  function openNewPlumberModal() {
+    setEditingPlumber(null);
+    setPForm({
+      full_name: '',
+      mobile_number: '',
+      address: '',
+      profile_picture: '',
+      registration_date: new Date().toISOString().slice(0, 10),
+      account_status: 'Active',
+      username: '',
+      password: '',
+      plumber_code: '',
+      referral_code: '',
+      notes: '',
+    });
+    setPlumberModalOpen(true);
+  }
+
+  function openEditPlumberModal(p: PlumberSummary) {
+    setEditingPlumber(p);
+    setPForm({
+      full_name: p.full_name,
+      mobile_number: p.mobile_number,
+      address: p.address || '',
+      profile_picture: p.profile_picture || '',
+      registration_date: p.registration_date,
+      account_status: p.account_status,
+      username: p.username || '',
+      password: '',
+      plumber_code: p.plumber_code,
+      referral_code: p.referral_code,
+      notes: p.notes || '',
+    });
+    setPlumberModalOpen(true);
+  }
+
+  async function handleSavePlumber(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      if (editingPlumber) {
+        await apiFetch(`/api/loyalty/plumbers/${editingPlumber.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            full_name: pForm.full_name,
+            mobile_number: pForm.mobile_number,
+            address: pForm.address,
+            profile_picture: pForm.profile_picture,
+            account_status: pForm.account_status,
+            notes: pForm.notes,
+            new_password: pForm.password || undefined,
+          }),
+        });
+        setSuccessMsg(`Updated plumber ${editingPlumber.plumber_code}.`);
+      } else {
+        const res = await apiFetch<{ plumber_code: string; referral_code: string }>('/api/loyalty/plumbers', {
+          method: 'POST',
+          body: JSON.stringify(pForm),
+        });
+        setSuccessMsg(`Registered plumber ${res.plumber_code} (Referral: ${res.referral_code}).`);
+      }
+      setPlumberModalOpen(false);
+      await refreshAll();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTogglePlumberStatus(p: PlumberSummary) {
+    const nextStatus = p.account_status === 'Active' ? 'Suspended' : 'Active';
+    setError('');
+    setSuccessMsg('');
+    try {
+      await apiFetch(`/api/loyalty/plumbers/${p.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ account_status: nextStatus }),
+      });
+      setSuccessMsg(`${p.plumber_code} account is now ${nextStatus}.`);
+      await refreshAll();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  function openNewSaleModal() {
+    setEditingSale(null);
+    const activeFirst = plumbers.find((p) => p.account_status === 'Active');
+    setSForm({
+      invoice_number: `LOY-${Math.floor(2020 + Math.random() * 800)}`,
+      invoice_date: new Date().toISOString().slice(0, 10),
+      customer_name: '',
+      customer_mobile: '',
+      plumber_id: activeFirst ? String(activeFirst.id) : '',
+      total_invoice_amount: '',
+      eligible_sales_amount: '',
+      payment_status: 'Paid',
+      transaction_status: 'Verified',
+      verify_now: true,
+      is_genuine_referral: false,
+      notes: '',
+    });
+    setSaleModalOpen(true);
+  }
+
+  function openEditSaleModal(s: ReferredSale) {
+    setEditingSale(s);
+    setSForm({
+      invoice_number: s.invoice_number,
+      invoice_date: s.invoice_date,
+      customer_name: s.customer_name,
+      customer_mobile: s.customer_mobile || '',
+      plumber_id: String(s.plumber_id),
+      total_invoice_amount: String(s.total_invoice_amount),
+      eligible_sales_amount: String(s.eligible_sales_amount),
+      payment_status: s.payment_status,
+      transaction_status: s.transaction_status,
+      verify_now: s.transaction_status === 'Verified',
+      is_genuine_referral: true,
+      notes: s.notes || '',
+    });
+    setSaleModalOpen(true);
+  }
+
+  async function handleSaveSale(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      if (editingSale) {
+        await apiFetch(`/api/loyalty/sales/${editingSale.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            customer_name: sForm.customer_name,
+            customer_mobile: sForm.customer_mobile,
+            invoice_date: sForm.invoice_date,
+            total_invoice_amount: Number(sForm.total_invoice_amount),
+            eligible_sales_amount: Number(sForm.eligible_sales_amount),
+            payment_status: sForm.payment_status,
+            transaction_status: sForm.transaction_status,
+            notes: sForm.notes,
+          }),
+        });
+        setSuccessMsg(`Updated invoice ${editingSale.invoice_number} and recalculated plumber points.`);
+      } else {
+        await apiFetch('/api/loyalty/sales', {
+          method: 'POST',
+          body: JSON.stringify({
+            invoice_number: sForm.invoice_number,
+            invoice_date: sForm.invoice_date,
+            customer_name: sForm.customer_name,
+            customer_mobile: sForm.customer_mobile,
+            plumber_id: Number(sForm.plumber_id),
+            total_invoice_amount: Number(sForm.total_invoice_amount),
+            eligible_sales_amount:
+              sForm.eligible_sales_amount !== '' ? Number(sForm.eligible_sales_amount) : Number(sForm.total_invoice_amount),
+            payment_status: sForm.payment_status,
+            verify_now: sForm.verify_now,
+            is_genuine_referral: sForm.is_genuine_referral,
+            notes: sForm.notes,
+          }),
+        });
+        setSuccessMsg(`Recorded referred sale ${sForm.invoice_number}.`);
+      }
+      setSaleModalOpen(false);
+      await refreshAll();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleVerifySale(saleId: number) {
+    setError('');
+    setSuccessMsg('');
+    try {
+      await apiFetch(`/api/loyalty/sales/${saleId}/verify`, { method: 'POST' });
+      setSuccessMsg('Referral verified and points credited.');
+      await refreshAll();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  async function handleReverseSale(saleId: number, status: 'Cancelled' | 'Returned') {
+    setError('');
+    setSuccessMsg('');
+    try {
+      await apiFetch(`/api/loyalty/sales/${saleId}/reverse`, {
+        method: 'POST',
+        body: JSON.stringify({ status }),
+      });
+      setSuccessMsg(`Invoice marked ${status} and associated points reversed.`);
+      await refreshAll();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  async function handleReviewRedemption(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reviewModal) return;
+    setBusy(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      await apiFetch(`/api/loyalty/redemptions/${reviewModal.item.id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({
+          action: reviewModal.action,
+          admin_notes: reviewNotes,
+        }),
+      });
+      setSuccessMsg(
+        `${reviewModal.action === 'Approve' ? 'Approved' : 'Rejected'} ${reviewModal.item.plumber_code} reward request.`
+      );
+      setReviewModal(null);
+      setReviewNotes('');
+      await refreshAll();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAvatarFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    try {
+      const dataUrl = await resizeImageToDataUrl(file, 320);
+      setPForm((prev) => ({ ...prev, profile_picture: dataUrl }));
+    } catch (err: any) {
+      setError(err.message || 'Failed to process image');
+    }
+  }
+
+  if (selectedPlumberId !== null) {
+    return (
+      <>
+        <PlumberProfilePage
+          plumberId={selectedPlumberId}
+          currencySymbol={currencySymbol}
+          onBack={() => {
+            setSelectedPlumberId(null);
+            refreshAll();
+          }}
+          onEditPlumber={(p) => openEditPlumberModal(p)}
+        />
+        {plumberModalOpen && (
+          <PlumberFormModal
+            editingPlumber={editingPlumber}
+            pForm={pForm}
+            setPForm={setPForm}
+            busy={busy}
+            onClose={() => setPlumberModalOpen(false)}
+            onSubmit={handleSavePlumber}
+            onFileUpload={handleAvatarFileUpload}
+          />
+        )}
+      </>
+    );
+  }
+
+  const kpis = dashData?.kpis || {};
+  const charts = dashData?.charts || {};
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2.5">
+            <Award className="w-7 h-7 text-blue-700" />
+            Plumber Loyalty &amp; Rewards Management
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Manage plumber referrals, points policy (Rs. 100 = 1 Pt = Rs. 1 Credit), membership tiers &amp; reward redemptions
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={openNewSaleModal}
+            className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 text-navy-900 border border-slate-300 px-3.5 py-2 rounded-lg text-sm font-medium shadow-xs cursor-pointer"
+          >
+            <Receipt className="w-4 h-4 text-blue-700" />
+            Record Referred Sale
+          </button>
+          <button
+            onClick={openNewPlumberModal}
+            className="inline-flex items-center gap-1.5 bg-navy-800 hover:bg-navy-900 text-white px-4 py-2 rounded-lg text-sm font-semibold shadow-sm cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+            Register Plumber
+          </button>
+        </div>
+      </div>
+
+      {/* Navigation Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+        {[
+          { id: 'overview', label: 'Overview & Analytics', icon: BarChart3 },
+          { id: 'plumbers', label: `All Plumbers (${plumbers.length})`, icon: Users },
+          {
+            id: 'sales',
+            label: `Referred Sales & Verification (${sales.length})`,
+            icon: Receipt,
+            badge: kpis.pendingVerificationsCount || 0,
+          },
+          {
+            id: 'redemptions',
+            label: `Reward Redemptions (${redemptions.length})`,
+            icon: Gift,
+            badge: kpis.pendingRedemptionsCount || 0,
+          },
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => setTab(item.id as AdminTab)}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition cursor-pointer ${
+                active ? 'bg-navy-900 text-white shadow-xs' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              {item.label}
+              {Boolean(item.badge) && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-amber-950">
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {error && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{error}</div>}
+      {successMsg && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-xl text-sm flex items-center justify-between">
+          <span>{successMsg}</span>
+          <button onClick={() => setSuccessMsg('')} className="text-emerald-700 hover:text-emerald-900 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* ==================== TAB 1: OVERVIEW & ANALYTICS ==================== */}
+      {tab === 'overview' && (
+        <div className="space-y-6">
+          {/* Filters Bar */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-end gap-3">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mr-2 self-center">
+              <Filter className="w-4 h-4 text-blue-700" />
+              Dashboard Filters:
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">From Date</label>
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">To Date</label>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">Month</label>
+              <select
+                value={filterMonth}
+                onChange={(e) => setFilterMonth(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+              >
+                <option value="">All Months</option>
+                {[
+                  ['01', 'January'], ['02', 'February'], ['03', 'March'], ['04', 'April'],
+                  ['05', 'May'], ['06', 'June'], ['07', 'July'], ['08', 'August'],
+                  ['09', 'September'], ['10', 'October'], ['11', 'November'], ['12', 'December'],
+                ].map(([v, l]) => (
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">Year</label>
+              <select
+                value={filterYear}
+                onChange={(e) => setFilterYear(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+              >
+                <option value="">All Years</option>
+                <option value="2025">2025</option>
+                <option value="2026">2026</option>
+                <option value="2027">2027</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">Membership Level</label>
+              <select
+                value={filterLevel}
+                onChange={(e) => setFilterLevel(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+              >
+                <option value="All">All Levels</option>
+                <option value="Bronze">Bronze</option>
+                <option value="Silver">Silver</option>
+                <option value="Gold">Gold</option>
+                <option value="Platinum">Platinum</option>
+              </select>
+            </div>
+            {(dateFrom || dateTo || filterMonth || filterYear || filterLevel !== 'All') && (
+              <button
+                onClick={() => {
+                  setDateFrom('');
+                  setDateTo('');
+                  setFilterMonth('');
+                  setFilterYear('');
+                  setFilterLevel('All');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                Reset Filters
+              </button>
+            )}
+          </div>
+
+          {/* Pending Actions Alert */}
+          {(kpis.pendingVerificationsCount > 0 || kpis.pendingRedemptionsCount > 0) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {kpis.pendingVerificationsCount > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex items-center justify-between">
+                  <div className="text-xs text-amber-900">
+                    <span className="font-bold">{kpis.pendingVerificationsCount} referred invoice(s)</span> pending Admin verification
+                  </div>
+                  <button
+                    onClick={() => {
+                      setSalesTxFilter('Pending');
+                      setTab('sales');
+                    }}
+                    className="text-xs font-semibold text-amber-900 bg-amber-200/70 hover:bg-amber-200 px-3 py-1 rounded-lg cursor-pointer"
+                  >
+                    Review Sales
+                  </button>
+                </div>
+              )}
+              {kpis.pendingRedemptionsCount > 0 && (
+                <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 flex items-center justify-between">
+                  <div className="text-xs text-blue-900">
+                    <span className="font-bold">{kpis.pendingRedemptionsCount} reward redemption request(s)</span> awaiting approval
+                  </div>
+                  <button
+                    onClick={() => {
+                      setRedFilter('Pending');
+                      setTab('redemptions');
+                    }}
+                    className="text-xs font-semibold text-blue-900 bg-blue-200/70 hover:bg-blue-200 px-3 py-1 rounded-lg cursor-pointer"
+                  >
+                    Approve Requests
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 8 Required KPI Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              {
+                label: 'Total Registered Plumbers',
+                value: formatNumber(kpis.totalRegisteredPlumbers),
+                sub: 'Loyalty program members',
+                icon: Users,
+                tone: 'bg-blue-50 text-blue-700 border-blue-200',
+              },
+              {
+                label: 'Active Plumbers',
+                value: formatNumber(kpis.activePlumbers),
+                sub: `${Math.max(0, (kpis.totalRegisteredPlumbers || 0) - (kpis.activePlumbers || 0))} inactive / suspended`,
+                icon: UserCheck,
+                tone: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+              },
+              {
+                label: 'Total Referred Sales',
+                value: formatRs(kpis.totalReferredSales, currencySymbol),
+                sub: 'Verified & paid eligible sales',
+                icon: TrendingUp,
+                tone: 'bg-navy-900 text-white border-navy-900',
+              },
+              {
+                label: 'Total Points Issued',
+                value: `${formatNumber(kpis.totalPointsIssued)} pts`,
+                sub: `Worth ${formatRs(kpis.totalPointsIssued, currencySymbol)}`,
+                icon: Coins,
+                tone: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+              },
+              {
+                label: 'Total Points Redeemed',
+                value: `${formatNumber(kpis.totalPointsRedeemed)} pts`,
+                sub: 'Approved reward claims',
+                icon: Gift,
+                tone: 'bg-amber-50 text-amber-700 border-amber-200',
+              },
+              {
+                label: 'Total Outstanding Points',
+                value: `${formatNumber(kpis.totalOutstandingPoints)} pts`,
+                sub: `Liability: ${formatRs(kpis.totalOutstandingPoints, currencySymbol)}`,
+                icon: Award,
+                tone: 'bg-cyan-50 text-cyan-800 border-cyan-200',
+              },
+              {
+                label: 'Total Customers Referred',
+                value: formatNumber(kpis.totalCustomersReferred),
+                sub: 'Unique verified customers',
+                icon: ShieldCheck,
+                tone: 'bg-violet-50 text-violet-700 border-violet-200',
+              },
+              {
+                label: 'Total Rewards Redeemed',
+                value: formatRs(kpis.totalRewardsRedeemedValue, currencySymbol),
+                sub: `${formatNumber(kpis.totalRewardsRedeemedCount)} reward(s) claimed`,
+                icon: CheckCircle2,
+                tone: 'bg-teal-50 text-teal-700 border-teal-200',
+              },
+            ].map((card) => {
+              const Icon = card.icon;
+              return (
+                <div key={card.label} className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-slate-500">{card.label}</div>
+                    <div className="text-2xl font-bold text-slate-900 mt-1 truncate">{loadingDash ? '...' : card.value}</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">{card.sub}</div>
+                  </div>
+                  <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${card.tone}`}>
+                    <Icon className="w-5 h-5" />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* 5 Required Graphical Representations */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* 1. Monthly Referred Sales */}
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+              <div className="flex items-center justify-between mb-2">
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">Monthly Referred Sales</h3>
+                  <p className="text-xs text-slate-400">Verified paid eligible sales by month</p>
+                </div>
+              </div>
+              <MonthlySalesBarChart data={charts.monthlySeries || []} currencySymbol={currencySymbol} />
+            </div>
+
+            {/* 2. Monthly Points Distribution */}
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+              <div className="mb-2">
+                <h3 className="font-bold text-slate-900 text-sm">Monthly Points Distribution</h3>
+                <p className="text-xs text-slate-400">Points issued vs redeemed across months</p>
+              </div>
+              <MonthlyPointsChart data={charts.monthlySeries || []} />
+            </div>
+
+            {/* 3. New Plumber Registrations */}
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+              <div className="mb-2">
+                <h3 className="font-bold text-slate-900 text-sm">New Plumber Registrations</h3>
+                <p className="text-xs text-slate-400">Monthly onboarding growth</p>
+              </div>
+              <RegistrationsTrendChart data={charts.newPlumberRegistrations || []} />
+            </div>
+
+            {/* 4. Membership Level Distribution */}
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+              <div className="mb-2">
+                <h3 className="font-bold text-slate-900 text-sm">Membership Level Distribution</h3>
+                <p className="text-xs text-slate-400">Breakdown across Bronze, Silver, Gold &amp; Platinum</p>
+              </div>
+              <MembershipDonutChart data={charts.membershipDistribution || []} />
+            </div>
+          </div>
+
+          {/* 5. Top Performing Plumbers */}
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="font-bold text-slate-900 text-sm">Top Performing Plumbers</h3>
+                <p className="text-xs text-slate-400">Click any plumber to open their full performance profile</p>
+              </div>
+              <button onClick={() => setTab('plumbers')} className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer">
+                View All Plumbers
+              </button>
+            </div>
+            <div className="space-y-3">
+              {(charts.topPerformingPlumbers || []).map((tp: any, idx: number) => {
+                const topMax = Math.max(...(charts.topPerformingPlumbers || []).map((x: any) => x.sales), 1);
+                const barPct = Math.max(4, Math.round((tp.sales / topMax) * 100));
+                return (
+                  <button
+                    key={tp.id}
+                    onClick={() => setSelectedPlumberId(tp.id)}
+                    className="w-full text-left p-3 rounded-xl border border-slate-100 hover:border-blue-300 hover:bg-slate-50/70 transition cursor-pointer"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-6 h-6 rounded-full bg-navy-900 text-white text-xs font-bold flex items-center justify-center">
+                          {idx + 1}
+                        </span>
+                        <PlumberAvatar name={tp.full_name} src={tp.profile_picture} size="sm" />
+                        <span className="font-semibold text-slate-900 text-sm">{tp.full_name}</span>
+                        <span className="text-xs font-mono text-slate-500">{tp.plumber_code}</span>
+                        <MembershipBadge level={tp.membership_level} />
+                      </div>
+                      <div className="text-xs font-semibold text-slate-700 flex items-center gap-4">
+                        <span>{formatRs(tp.sales, currencySymbol)}</span>
+                        <span className="text-blue-700">{formatNumber(tp.points)} pts</span>
+                        <span className="text-slate-500">{tp.customers_count} customers</span>
+                      </div>
+                    </div>
+                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div className="h-full bg-gradient-to-r from-navy-800 to-blue-500 rounded-full" style={{ width: `${barPct}%` }} />
+                    </div>
+                  </button>
+                );
+              })}
+              {(!charts.topPerformingPlumbers || charts.topPerformingPlumbers.length === 0) && (
+                <div className="text-center py-6 text-xs text-slate-400">No plumber performance data matches the current filters</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 2: ALL PLUMBERS MANAGEMENT ==================== */}
+      {tab === 'plumbers' && (
+        <div className="space-y-4">
+          {/* Search & Filter Bar */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="relative lg:col-span-2">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={plumberSearch}
+                onChange={(e) => setPlumberSearch(e.target.value)}
+                placeholder="Search by name, mobile, Plumber ID or referral code..."
+                className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+            <select
+              value={plumberLevelFilter}
+              onChange={(e) => setPlumberLevelFilter(e.target.value)}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+            >
+              <option value="All">All Membership Levels</option>
+              <option value="Bronze">Bronze</option>
+              <option value="Silver">Silver</option>
+              <option value="Gold">Gold</option>
+              <option value="Platinum">Platinum</option>
+            </select>
+            <select
+              value={plumberStatusFilter}
+              onChange={(e) => setPlumberStatusFilter(e.target.value)}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+            >
+              <option value="All">All Account Statuses</option>
+              <option value="Active">Active</option>
+              <option value="Inactive">Inactive</option>
+              <option value="Suspended">Suspended</option>
+            </select>
+            <select
+              value={plumberSort}
+              onChange={(e) => setPlumberSort(e.target.value)}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+            >
+              <option value="sales_desc">Sort: Highest Sales</option>
+              <option value="points_desc">Sort: Highest Available Points</option>
+              <option value="earned_desc">Sort: Highest Earned Points</option>
+              <option value="newest">Sort: Newest Registered</option>
+              <option value="code_asc">Sort: Plumber ID (A-Z)</option>
+            </select>
+          </div>
+
+          {/* All Plumbers Data Table (All 12 Required Columns + Actions) */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs sm:text-sm">
+                <thead className="bg-navy-900 text-white text-[11px] uppercase">
+                  <tr>
+                    <th className="px-3 py-3 text-left">Plumber ID</th>
+                    <th className="px-3 py-3 text-center">Photo</th>
+                    <th className="px-3 py-3 text-left">Full Name</th>
+                    <th className="px-3 py-3 text-left">Mobile Number</th>
+                    <th className="px-3 py-3 text-left">Reg. Date</th>
+                    <th className="px-3 py-3 text-center">Membership</th>
+                    <th className="px-3 py-3 text-right">Referred Sales</th>
+                    <th className="px-3 py-3 text-right">Earned Pts</th>
+                    <th className="px-3 py-3 text-right">Available Pts</th>
+                    <th className="px-3 py-3 text-right">Redeemed Pts</th>
+                    <th className="px-3 py-3 text-center">Customers</th>
+                    <th className="px-3 py-3 text-center">Status</th>
+                    <th className="px-3 py-3 text-center">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {plumbers.map((p) => (
+                    <tr key={p.id} className="hover:bg-slate-50">
+                      <td className="px-3 py-3 font-mono font-bold text-navy-900 whitespace-nowrap">
+                        <button
+                          onClick={() => setSelectedPlumberId(p.id)}
+                          className="hover:underline text-left cursor-pointer"
+                        >
+                          {p.plumber_code}
+                        </button>
+                        <div className="text-[10px] text-slate-400 font-normal">{p.referral_code}</div>
+                      </td>
+                      <td className="px-3 py-3 text-center">
+                        <div className="flex justify-center">
+                          <PlumberAvatar name={p.full_name} src={p.profile_picture} size="sm" />
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 font-semibold text-slate-900">
+                        <button
+                          onClick={() => setSelectedPlumberId(p.id)}
+                          className="hover:text-blue-700 hover:underline text-left cursor-pointer"
+                        >
+                          {p.full_name}
+                        </button>
+                      </td>
+                      <td className="px-3 py-3 text-slate-600 whitespace-nowrap">{p.mobile_number}</td>
+                      <td className="px-3 py-3 text-slate-600 whitespace-nowrap">{p.registration_date}</td>
+                      <td className="px-3 py-3 text-center">
+                        <MembershipBadge level={p.membership_level} />
+                      </td>
+                      <td className="px-3 py-3 text-right font-semibold text-slate-900 whitespace-nowrap">
+                        {formatRs(p.lifetime_referred_sales, currencySymbol)}
+                      </td>
+                      <td className="px-3 py-3 text-right font-medium text-blue-700">{formatNumber(p.total_earned_points)}</td>
+                      <td className="px-3 py-3 text-right font-bold text-emerald-700">{formatNumber(p.available_points)}</td>
+                      <td className="px-3 py-3 text-right text-amber-700">{formatNumber(p.redeemed_points)}</td>
+                      <td className="px-3 py-3 text-center font-semibold">{formatNumber(p.referred_customers_count)}</td>
+                      <td className="px-3 py-3 text-center">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            p.account_status === 'Active'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : p.account_status === 'Suspended'
+                                ? 'bg-red-50 text-red-700'
+                                : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {p.account_status}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            onClick={() => setSelectedPlumberId(p.id)}
+                            title="View Full Profile"
+                            className="p-1.5 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => openEditPlumberModal(p)}
+                            title="Edit Plumber Details"
+                            className="p-1.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleTogglePlumberStatus(p)}
+                            title={p.account_status === 'Active' ? 'Suspend Account' : 'Activate Account'}
+                            className={`p-1.5 rounded cursor-pointer ${
+                              p.account_status === 'Active'
+                                ? 'bg-red-50 text-red-700 hover:bg-red-100'
+                                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {p.account_status === 'Active' ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {plumbers.length === 0 && (
+                    <tr>
+                      <td colSpan={13} className="px-4 py-10 text-center text-slate-400">
+                        No plumbers match your search or filter criteria.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 3: REFERRED SALES & VERIFICATION ==================== */}
+      {tab === 'sales' && (
+        <div className="space-y-4">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="relative lg:col-span-2">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={salesSearch}
+                onChange={(e) => setSalesSearch(e.target.value)}
+                placeholder="Search invoice #, customer, mobile, or plumber ID..."
+                className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+            <select
+              value={salesPayFilter}
+              onChange={(e) => setSalesPayFilter(e.target.value)}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+            >
+              <option value="All">All Payment Statuses</option>
+              <option value="Paid">Paid</option>
+              <option value="Partial">Partial</option>
+              <option value="Unpaid">Unpaid</option>
+            </select>
+            <select
+              value={salesTxFilter}
+              onChange={(e) => setSalesTxFilter(e.target.value)}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+            >
+              <option value="All">All Verification Statuses</option>
+              <option value="Pending">Pending Verification</option>
+              <option value="Verified">Verified</option>
+              <option value="Returned">Returned</option>
+              <option value="Cancelled">Cancelled</option>
+            </select>
+          </div>
+
+          <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-2.5 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Official Points Policy:</strong> Every Rs. 100 in verified &amp; paid eligible sales = 1 Point (Rs. 1 Credit). Remaining sales under Rs. 100 carry forward automatically. Cancelled/Returned invoices reverse points.
+            </span>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs sm:text-sm">
+                <thead className="bg-navy-900 text-white text-[11px] uppercase">
+                  <tr>
+                    <th className="px-3 py-3 text-left">Invoice #</th>
+                    <th className="px-3 py-3 text-left">Date</th>
+                    <th className="px-3 py-3 text-left">Customer</th>
+                    <th className="px-3 py-3 text-left">Plumber / Ref Code</th>
+                    <th className="px-3 py-3 text-right">Invoice Total</th>
+                    <th className="px-3 py-3 text-right">Eligible Sales</th>
+                    <th className="px-3 py-3 text-center">Payment</th>
+                    <th className="px-3 py-3 text-center">Referral Status</th>
+                    <th className="px-3 py-3 text-right">Points</th>
+                    <th className="px-3 py-3 text-center">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sales.map((s) => (
+                    <tr key={s.id} className="hover:bg-slate-50">
+                      <td className="px-3 py-3 font-semibold text-navy-900 whitespace-nowrap">{s.invoice_number}</td>
+                      <td className="px-3 py-3 text-slate-600 whitespace-nowrap">{s.invoice_date}</td>
+                      <td className="px-3 py-3">
+                        <div className="font-medium text-slate-900">{s.customer_name}</div>
+                        <div className="text-[11px] text-slate-400">{s.customer_mobile || '-'}</div>
+                      </td>
+                      <td className="px-3 py-3">
+                        <button
+                          onClick={() => setSelectedPlumberId(s.plumber_id)}
+                          className="font-medium text-blue-700 hover:underline text-left cursor-pointer"
+                        >
+                          {s.plumber_name}
+                        </button>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {s.plumber_code_snapshot} • {s.referral_code_snapshot}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-right whitespace-nowrap">{formatRs(s.total_invoice_amount, currencySymbol)}</td>
+                      <td className="px-3 py-3 text-right font-semibold text-slate-900 whitespace-nowrap">
+                        {formatRs(s.eligible_sales_amount, currencySymbol)}
+                      </td>
+                      <td className="px-3 py-3 text-center">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            s.payment_status === 'Paid'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : s.payment_status === 'Partial'
+                                ? 'bg-amber-50 text-amber-700'
+                                : 'bg-red-50 text-red-700'
+                          }`}
+                        >
+                          {s.payment_status}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-center">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            s.transaction_status === 'Verified'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : s.transaction_status === 'Pending'
+                                ? 'bg-amber-50 text-amber-700'
+                                : 'bg-red-50 text-red-700'
+                          }`}
+                        >
+                          {s.transaction_status}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-right font-bold text-blue-700">
+                        {s.points_earned > 0 ? `+${formatNumber(s.points_earned)}` : '0'}
+                      </td>
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            onClick={() => openEditSaleModal(s)}
+                            title="Edit Sale / Payment / Status"
+                            className="p-1.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          {s.transaction_status === 'Pending' && (
+                            <button
+                              onClick={() => handleVerifySale(s.id)}
+                              title="Verify Referral"
+                              className="p-1.5 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {(s.transaction_status === 'Verified' || s.transaction_status === 'Pending') && (
+                            <>
+                              <button
+                                onClick={() => handleReverseSale(s.id, 'Returned')}
+                                title="Mark Returned & Reverse Points"
+                                className="p-1.5 rounded bg-amber-50 text-amber-700 hover:bg-amber-100 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => handleReverseSale(s.id, 'Cancelled')}
+                                title="Mark Cancelled & Reverse Points"
+                                className="p-1.5 rounded bg-red-50 text-red-700 hover:bg-red-100 cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {sales.length === 0 && (
+                    <tr>
+                      <td colSpan={10} className="px-4 py-10 text-center text-slate-400">
+                        No referred sales found.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 4: REWARD REDEMPTIONS ==================== */}
+      {tab === 'redemptions' && (
+        <div className="space-y-4">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 flex items-center justify-between gap-3">
+            <div className="text-sm font-semibold text-slate-800">Plumber Reward Redemption Queue</div>
+            <select
+              value={redFilter}
+              onChange={(e) => setRedFilter(e.target.value)}
+              className="px-3 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+            >
+              <option value="All">All Requests</option>
+              <option value="Pending">Pending Approval</option>
+              <option value="Approved">Approved</option>
+              <option value="Rejected">Rejected</option>
+            </select>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-navy-900 text-white text-xs uppercase">
+                  <tr>
+                    <th className="px-4 py-3 text-left">Requested</th>
+                    <th className="px-4 py-3 text-left">Plumber</th>
+                    <th className="px-4 py-3 text-left">Reward Milestone</th>
+                    <th className="px-4 py-3 text-right">Points Required</th>
+                    <th className="px-4 py-3 text-right">Available Balance</th>
+                    <th className="px-4 py-3 text-right">Shopping Credit</th>
+                    <th className="px-4 py-3 text-center">Status</th>
+                    <th className="px-4 py-3 text-center">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {redemptions.map((r) => (
+                    <tr key={r.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 text-xs text-slate-600">{r.requested_at}</td>
+                      <td className="px-4 py-3">
+                        <button
+                          onClick={() => setSelectedPlumberId(r.plumber_id)}
+                          className="font-semibold text-navy-900 hover:underline cursor-pointer"
+                        >
+                          {r.plumber_name}
+                        </button>
+                        <div className="text-xs text-slate-500">
+                          {r.plumber_code} • {r.mobile_number}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{r.milestone_title}</div>
+                        {r.plumber_notes && <div className="text-xs text-slate-400">"{r.plumber_notes}"</div>}
+                      </td>
+                      <td className="px-4 py-3 text-right font-semibold">{formatNumber(r.required_points)} pts</td>
+                      <td className="px-4 py-3 text-right font-medium text-blue-700">
+                        {formatNumber(r.available_points)} pts
+                      </td>
+                      <td className="px-4 py-3 text-right font-bold text-emerald-700">
+                        {formatRs(r.reward_value, currencySymbol)}
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <span
+                          className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                            r.status === 'Approved'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : r.status === 'Pending'
+                                ? 'bg-amber-50 text-amber-700'
+                                : 'bg-red-50 text-red-700'
+                          }`}
+                        >
+                          {r.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        {r.status === 'Pending' ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              onClick={() => {
+                                setReviewModal({ item: r, action: 'Approve' });
+                                setReviewNotes('Approved and credited at store counter');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              onClick={() => {
+                                setReviewModal({ item: r, action: 'Reject' });
+                                setReviewNotes('');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-semibold cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400">
+                            {r.reviewed_by_name ? `By ${r.reviewed_by_name}` : 'Reviewed'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {redemptions.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-10 text-center text-slate-400">
+                        No redemption requests found.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Register / Edit Plumber Modal */}
+      {plumberModalOpen && (
+        <PlumberFormModal
+          editingPlumber={editingPlumber}
+          pForm={pForm}
+          setPForm={setPForm}
+          busy={busy}
+          onClose={() => setPlumberModalOpen(false)}
+          onSubmit={handleSavePlumber}
+          onFileUpload={handleAvatarFileUpload}
+        />
+      )}
+
+      {/* Add / Edit Referred Sale Modal */}
+      {saleModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-xl overflow-hidden">
+            <div className="bg-navy-900 text-white px-6 py-4 flex items-center justify-between">
+              <h3 className="font-bold text-base">
+                {editingSale ? `Edit Referred Sale (${editingSale.invoice_number})` : 'Record Referred Sale Invoice'}
+              </h3>
+              <button onClick={() => setSaleModalOpen(false)} className="text-slate-300 hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveSale} className="p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Invoice Number *</label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingSale)}
+                    value={sForm.invoice_number}
+                    onChange={(e) => setSForm({ ...sForm, invoice_number: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm disabled:bg-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Invoice Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={sForm.invoice_date}
+                    onChange={(e) => setSForm({ ...sForm, invoice_date: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
+              </div>
+
+              {!editingSale && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Referring Plumber *</label>
+                  <select
+                    required
+                    value={sForm.plumber_id}
+                    onChange={(e) => setSForm({ ...sForm, plumber_id: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                  >
+                    <option value="">Select Active Plumber</option>
+                    {plumbers
+                      .filter((p) => p.account_status === 'Active')
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.plumber_code} ({p.referral_code}) — {p.full_name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Customer Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={sForm.customer_name}
+                    onChange={(e) => setSForm({ ...sForm, customer_name: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Customer Mobile</label>
+                  <input
+                    type="text"
+                    value={sForm.customer_mobile}
+                    onChange={(e) => setSForm({ ...sForm, customer_mobile: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Total Invoice Amount *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    required
+                    value={sForm.total_invoice_amount}
+                    onChange={(e) => setSForm({ ...sForm, total_invoice_amount: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Eligible Sales Amount *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={sForm.eligible_sales_amount}
+                    onChange={(e) => setSForm({ ...sForm, eligible_sales_amount: e.target.value })}
+                    placeholder="Defaults to total amount"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Payment Status</label>
+                  <select
+                    value={sForm.payment_status}
+                    onChange={(e) => setSForm({ ...sForm, payment_status: e.target.value as any })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                  >
+                    <option value="Paid">Paid</option>
+                    <option value="Partial">Partial</option>
+                    <option value="Unpaid">Unpaid</option>
+                  </select>
+                </div>
+                {editingSale ? (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Transaction Status</label>
+                    <select
+                      value={sForm.transaction_status}
+                      onChange={(e) => setSForm({ ...sForm, transaction_status: e.target.value as any })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                    >
+                      <option value="Pending">Pending</option>
+                      <option value="Verified">Verified</option>
+                      <option value="Returned">Returned</option>
+                      <option value="Cancelled">Cancelled</option>
+                    </select>
+                  </div>
+                ) : (
+                  <div className="flex items-end pb-2">
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-emerald-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={sForm.verify_now}
+                        onChange={(e) => setSForm({ ...sForm, verify_now: e.target.checked })}
+                      />
+                      Verify Referral Immediately
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {!editingSale && (
+                <label className="flex items-start gap-2 bg-indigo-50 border border-indigo-200 rounded-lg p-3 text-xs text-indigo-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    required
+                    checked={sForm.is_genuine_referral}
+                    onChange={(e) => setSForm({ ...sForm, is_genuine_referral: e.target.checked })}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    I confirm this customer was genuinely referred by the selected plumber (not an independent walk-in or unassigned shop customer).
+                  </span>
+                </label>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Notes</label>
+                <input
+                  type="text"
+                  value={sForm.notes}
+                  onChange={(e) => setSForm({ ...sForm, notes: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setSaleModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-sm text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-5 py-2 rounded-lg bg-navy-800 hover:bg-navy-900 text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {busy ? 'Saving...' : editingSale ? 'Update Sale' : 'Save Referred Sale'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Approve / Reject Redemption Modal */}
+      {reviewModal && (
+        <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-xl overflow-hidden">
+            <div className="bg-navy-900 text-white px-6 py-4 flex items-center justify-between">
+              <h3 className="font-bold text-base">
+                {reviewModal.action} Reward Redemption
+              </h3>
+              <button onClick={() => setReviewModal(null)} className="text-slate-300 hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleReviewRedemption} className="p-6 space-y-4">
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-sm space-y-1">
+                <div className="font-bold text-slate-900">
+                  {reviewModal.item.plumber_name} ({reviewModal.item.plumber_code})
+                </div>
+                <div className="text-xs text-slate-600">
+                  Milestone: <strong>{reviewModal.item.milestone_title}</strong>
+                </div>
+                <div className="text-xs text-slate-600">
+                  Points: <strong>{formatNumber(reviewModal.item.required_points)} pts</strong> • Shopping Credit:{' '}
+                  <strong className="text-emerald-700">{formatRs(reviewModal.item.reward_value, currencySymbol)}</strong>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Admin Notes</label>
+                <textarea
+                  rows={3}
+                  value={reviewNotes}
+                  onChange={(e) => setReviewNotes(e.target.value)}
+                  placeholder="Enter approval/payout details or rejection reason..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReviewModal(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-sm text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className={`px-5 py-2 rounded-lg text-white text-sm font-semibold cursor-pointer ${
+                    reviewModal.action === 'Approve' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-red-600 hover:bg-red-700'
+                  }`}
+                >
+                  {busy ? 'Processing...' : `Confirm ${reviewModal.action}`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PlumberFormModal({
+  editingPlumber,
+  pForm,
+  setPForm,
+  busy,
+  onClose,
+  onSubmit,
+  onFileUpload,
+}: {
+  editingPlumber: PlumberSummary | null;
+  pForm: any;
+  setPForm: React.Dispatch<React.SetStateAction<any>>;
+  busy: boolean;
+  onClose: () => void;
+  onSubmit: (e: React.FormEvent) => void;
+  onFileUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
+}) {
+  return (
+    <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-xl w-full shadow-xl overflow-hidden max-h-[90vh] flex flex-col">
+        <div className="bg-navy-900 text-white px-6 py-4 flex items-center justify-between">
+          <h3 className="font-bold text-base">
+            {editingPlumber ? `Edit Plumber (${editingPlumber.plumber_code})` : 'Register New Plumber'}
+          </h3>
+          <button onClick={onClose} className="text-slate-300 hover:text-white cursor-pointer">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        <form onSubmit={onSubmit} className="p-6 space-y-4 overflow-y-auto">
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center gap-4">
+            <PlumberAvatar name={pForm.full_name || 'Plumber'} src={pForm.profile_picture} size="lg" />
+            <div className="flex-1 space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">Plumber Profile Photo (Upload or Image URL)</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-navy-800 hover:bg-navy-900 text-white text-xs font-semibold cursor-pointer">
+                  <Camera className="w-3.5 h-3.5" />
+                  Upload Photo
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={onFileUpload}
+                    className="hidden"
+                  />
+                </label>
+                {pForm.profile_picture && (
+                  <button
+                    type="button"
+                    onClick={() => setPForm((prev: any) => ({ ...prev, profile_picture: '' }))}
+                    className="px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Remove Photo
+                  </button>
+                )}
+              </div>
+              <input
+                type="text"
+                value={pForm.profile_picture.startsWith('data:') ? '' : pForm.profile_picture}
+                onChange={(e) => setPForm((prev: any) => ({ ...prev, profile_picture: e.target.value }))}
+                placeholder="Or paste image URL (https://...)"
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Full Name *</label>
+              <input
+                type="text"
+                required
+                value={pForm.full_name}
+                onChange={(e) => setPForm({ ...pForm, full_name: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Mobile Number *</label>
+              <input
+                type="text"
+                required
+                value={pForm.mobile_number}
+                onChange={(e) => setPForm({ ...pForm, mobile_number: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Address</label>
+            <input
+              type="text"
+              value={pForm.address}
+              onChange={(e) => setPForm({ ...pForm, address: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+
+          {!editingPlumber && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Plumber ID (auto if blank)</label>
+                <input
+                  type="text"
+                  value={pForm.plumber_code}
+                  onChange={(e) => setPForm({ ...pForm, plumber_code: e.target.value })}
+                  placeholder="e.g. PLB-1007"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Referral Code (auto if blank)</label>
+                <input
+                  type="text"
+                  value={pForm.referral_code}
+                  onChange={(e) => setPForm({ ...pForm, referral_code: e.target.value })}
+                  placeholder="e.g. REF-1007"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Account Status</label>
+              <select
+                value={pForm.account_status}
+                onChange={(e) => setPForm({ ...pForm, account_status: e.target.value as PlumberAccountStatus })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+              >
+                <option value="Active">Active</option>
+                <option value="Inactive">Inactive</option>
+                <option value="Suspended">Suspended</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Registration Date</label>
+              <input
+                type="date"
+                disabled={Boolean(editingPlumber)}
+                value={pForm.registration_date}
+                onChange={(e) => setPForm({ ...pForm, registration_date: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm disabled:bg-slate-100"
+              />
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Portal Username {!editingPlumber && '*'}
+              </label>
+              <input
+                type="text"
+                required={!editingPlumber}
+                disabled={Boolean(editingPlumber)}
+                value={pForm.username}
+                onChange={(e) => setPForm({ ...pForm, username: e.target.value })}
+                placeholder="e.g. bilal"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm disabled:bg-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {editingPlumber ? 'Reset Password (optional)' : 'Portal Password *'}
+              </label>
+              <input
+                type="password"
+                required={!editingPlumber}
+                minLength={6}
+                value={pForm.password}
+                onChange={(e) => setPForm({ ...pForm, password: e.target.value })}
+                placeholder={editingPlumber ? 'Leave blank to keep unchanged' : 'Min 6 characters'}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Notes</label>
+            <input
+              type="text"
+              value={pForm.notes}
+              onChange={(e) => setPForm({ ...pForm, notes: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg border border-slate-300 text-sm text-slate-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-5 py-2 rounded-lg bg-navy-800 hover:bg-navy-900 text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {busy ? 'Saving...' : editingPlumber ? 'Save Changes' : 'Register Plumber'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

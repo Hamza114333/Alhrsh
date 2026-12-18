@@ -1,0 +1,368 @@
+export type UserRole = string;
+
+export interface User {
+  id: number;
+  username: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  is_active?: number;
+  permissions?: string[];
+  plumber?: {
+    id: number;
+    plumber_code: string;
+    referral_code: string;
+    membership_level: MembershipLevel;
+    account_status: PlumberAccountStatus;
+  };
+}
+
+export interface PermissionMeta {
+  key: string;
+  label: string;
+  group: string;
+  description: string;
+}
+
+export interface RoleDefinition {
+  id: number;
+  name: string;
+  description: string;
+  permissions: string[];
+  is_system: number;
+  user_count?: number;
+}
+
+export interface CompanySettings {
+  id: number;
+  company_name: string;
+  tagline: string;
+  address: string;
+  phone: string;
+  email: string;
+  tax_number: string;
+  currency_symbol: string;
+  invoice_prefix: string;
+  next_invoice_number: number;
+  quotation_prefix: string;
+  next_quotation_number: number;
+  invoice_footer_note: string;
+  quotation_footer_note: string;
+  allow_operator_price_override: number;
+  gemini_api_key?: string;
+}
+
+export interface BrandProductLine {
+  id: number;
+  brand_id: number;
+  brand_name?: string;
+  brand_code?: string;
+  name: string;
+  description?: string;
+  is_active: number;
+  product_count?: number;
+  price_list_count?: number;
+  latest_price_list_name?: string | null;
+  latest_effective_date?: string | null;
+  latest_price_list_id?: number | null;
+}
+
+export interface Brand {
+  id: number;
+  name: string;
+  code: string;
+  description: string;
+  contact_info: string;
+  default_discount_pct: number;
+  is_active: number;
+  product_count?: number;
+  product_line_count?: number;
+  price_list_count?: number;
+  latest_price_list_name?: string;
+  latest_price_list_id?: number;
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  parent_type: 'Sanitary' | 'Electrical' | 'General';
+  description: string;
+}
+
+export interface UniversalProduct {
+  id: number;
+  upc: string;
+  name: string;
+  category_id: number | null;
+  category_name?: string;
+  category_type?: string;
+  size: string;
+  angle_or_spec: string;
+  material: string;
+  unit: string;
+  description: string;
+  brands?: Record<number, {
+    available: boolean;
+    brand_product_id?: number;
+    brand_product_name?: string;
+    brand_sku?: string;
+    price_list_name?: string;
+    list_price?: number | null;
+    discount_pct?: number;
+    net_price?: number | null;
+  }>;
+}
+
+export interface BrandProduct {
+  id: number;
+  brand_id: number;
+  brand_name?: string;
+  brand_code?: string;
+  product_line_id?: number | null;
+  product_line_name?: string | null;
+  default_discount_pct?: number;
+  universal_product_id: number | null;
+  upc?: string;
+  universal_name?: string;
+  brand_product_name: string;
+  brand_sku: string;
+  category_id: number | null;
+  category_name?: string;
+  size: string;
+  specification: string;
+  unit: string;
+  is_active: number;
+  list_price?: number | null;
+  price_list_id?: number | null;
+}
+
+export interface PriceList {
+  id: number;
+  brand_id: number;
+  brand_name: string;
+  brand_code: string;
+  product_line_id?: number | null;
+  product_line_name?: string | null;
+  name: string;
+  effective_date: string;
+  import_date: string;
+  source_filename: string;
+  default_discount_pct_snapshot: number;
+  notes: string;
+  item_count?: number;
+  imported_by_name?: string;
+}
+
+export interface Customer {
+  id: number;
+  name: string;
+  company_name: string;
+  phone: string;
+  email: string;
+  address: string;
+  city: string;
+  tax_id: string;
+  opening_balance: number;
+  notes: string;
+  invoice_count?: number;
+  quotation_count?: number;
+  outstanding_balance?: number;
+}
+
+export interface ShopItem {
+  id: number;
+  sku: string;
+  name: string;
+  category_id: number | null;
+  category_name?: string;
+  size: string;
+  specification: string;
+  unit: string;
+  cost_price: number;
+  selling_price: number;
+  default_discount_pct: number;
+  is_active: number;
+}
+
+export interface LineItemDraft {
+  key: string;
+  brand_product_id: number | null;
+  universal_product_id: number | null;
+  price_list_id?: number | null;
+  is_shop_item?: boolean;
+  shop_item_id?: number | null;
+  upc?: string | null;
+  product_name: string;
+  brand_name?: string;
+  unit: string;
+  quantity: number;
+  list_price: number;
+  discount_pct: number;
+  discounted_unit_price: number;
+  line_total: number;
+  is_manual_price?: boolean;
+  is_custom_discount?: boolean;
+  manual_unit_price?: number;
+}
+
+export interface Quotation {
+  id: number;
+  quotation_number: string;
+  customer_id: number;
+  customer_name: string;
+  customer_company?: string;
+  brand_id: number;
+  brand_name: string;
+  price_list_id: number;
+  price_list_name: string;
+  status: 'Draft' | 'Sent' | 'Approved' | 'Converted' | 'Cancelled';
+  applied_discount_pct: number;
+  subtotal_list_amount: number;
+  total_discount_amount: number;
+  grand_total: number;
+  notes: string;
+  valid_until: string;
+  created_at: string;
+  item_count?: number;
+}
+
+export interface Invoice {
+  id: number;
+  invoice_number: string;
+  quotation_id: number | null;
+  customer_id: number;
+  customer_name: string;
+  customer_company?: string;
+  brand_id: number;
+  brand_name: string;
+  price_list_id: number;
+  price_list_name: string;
+  applied_discount_pct: number;
+  grand_total: number;
+  paid_amount: number;
+  payment_status: 'Unpaid' | 'Partial' | 'Paid';
+  invoice_date: string;
+  due_date: string;
+  notes: string;
+  item_count?: number;
+  plumber_id?: number | null;
+  plumber_code?: string | null;
+  plumber_name?: string | null;
+  referral_code?: string | null;
+}
+
+export type MembershipLevel = 'Bronze' | 'Silver' | 'Gold' | 'Platinum';
+export type PlumberAccountStatus = 'Active' | 'Inactive' | 'Suspended';
+
+export interface PlumberLookup {
+  id: number;
+  plumber_code: string;
+  referral_code: string;
+  full_name: string;
+  mobile_number: string;
+  membership_level: MembershipLevel;
+  account_status: PlumberAccountStatus;
+}
+
+export interface PlumberSummary {
+  id: number;
+  user_id?: number | null;
+  username?: string;
+  plumber_code: string;
+  referral_code: string;
+  full_name: string;
+  mobile_number: string;
+  address: string;
+  profile_picture: string;
+  registration_date: string;
+  membership_level: MembershipLevel;
+  account_status: PlumberAccountStatus;
+  lifetime_referred_sales: number;
+  carry_forward_sales: number;
+  total_earned_points: number;
+  redeemed_points: number;
+  available_points: number;
+  referred_customers_count: number;
+  pending_redemptions?: number;
+  notes?: string;
+}
+
+export interface MembershipTierInfo {
+  level: MembershipLevel;
+  label: string;
+  minSales: number;
+  maxSales: number | null;
+  nextLevel: MembershipLevel | null;
+  nextThreshold: number | null;
+  benefits: string[];
+  lifetimeSales: number;
+  remainingToNext: number;
+  progressPct: number;
+}
+
+export interface ReferredSale {
+  id: number;
+  invoice_id?: number | null;
+  invoice_number: string;
+  invoice_date: string;
+  customer_id?: number | null;
+  customer_name: string;
+  customer_mobile: string;
+  is_genuine_referral: number;
+  plumber_id: number;
+  plumber_code_snapshot: string;
+  referral_code_snapshot: string;
+  plumber_name?: string;
+  membership_level?: MembershipLevel;
+  total_invoice_amount: number;
+  eligible_sales_amount: number;
+  payment_status: 'Unpaid' | 'Partial' | 'Paid';
+  transaction_status: 'Pending' | 'Verified' | 'Cancelled' | 'Returned';
+  points_earned: number;
+  points_credited: number;
+  notes: string;
+  verified_by_name?: string;
+}
+
+export interface RewardMilestone {
+  id: number;
+  title: string;
+  required_points: number;
+  shopping_credit: number;
+  description: string;
+  sort_order: number;
+  state?: 'Locked' | 'Unlocked' | 'Pending' | 'Redeemed';
+  points_needed?: number;
+  progress_pct?: number;
+  can_request_now?: boolean;
+}
+
+export interface RewardRedemption {
+  id: number;
+  plumber_id: number;
+  milestone_id: number;
+  milestone_title?: string;
+  plumber_code?: string;
+  plumber_name?: string;
+  mobile_number?: string;
+  membership_level?: MembershipLevel;
+  available_points?: number;
+  required_points: number;
+  reward_value: number;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  plumber_notes: string;
+  admin_notes: string;
+  requested_at: string;
+  reviewed_by_name?: string;
+  reviewed_at?: string;
+}
+
+export interface PointsLedgerEntry {
+  id: number;
+  plumber_id: number;
+  entry_type: 'EARN' | 'REVERSAL' | 'REDEEM' | 'ADJUSTMENT';
+  points: number;
+  eligible_amount: number;
+  description: string;
+  created_at: string;
+}

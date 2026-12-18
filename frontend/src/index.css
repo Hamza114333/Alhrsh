@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+}
+
+/* Custom navy theme helpers */
+.bg-navy-900 { background-color: #0b1f3a; }
+.bg-navy-800 { background-color: #122d52; }
+.bg-navy-700 { background-color: #193c6b; }
+.text-navy-900 { color: #0b1f3a; }
+.text-navy-800 { color: #122d52; }
+.border-navy-800 { border-color: #122d52; }
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+  html, body {
+    background: #ffffff !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  .print-backdrop {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+  }
+  .print-container {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: visible !important;
+  }
+  .print-container thead {
+    display: table-header-group;
+  }
+  .print-container tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+}

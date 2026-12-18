@@ -1,0 +1,603 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  Camera,
+  CheckCircle2,
+  Edit3,
+  Gift,
+  MapPin,
+  Phone,
+  RotateCcw,
+  ShieldCheck,
+  TrendingUp,
+  UserCheck,
+  UserX,
+  Wallet,
+  XCircle,
+} from 'lucide-react';
+import { apiFetch } from '../api';
+import { MembershipBadge, PlumberAvatar, TIER_STYLES, formatNumber, formatRs, resizeImageToDataUrl } from '../components/LoyaltyHelpers';
+import { MembershipTierInfo, PlumberSummary, PointsLedgerEntry, ReferredSale, RewardRedemption } from '../types';
+
+interface Props {
+  plumberId: number;
+  currencySymbol?: string;
+  onBack: () => void;
+  onEditPlumber?: (p: PlumberSummary) => void;
+}
+
+interface ProfileResponse {
+  plumber: PlumberSummary;
+  tierInfo: MembershipTierInfo;
+  stats: {
+    total_referred_sales: number;
+    total_customers: number;
+    total_earned_points: number;
+    available_points: number;
+    redeemed_points: number;
+    total_reward_value: number;
+    current_month_sales: number;
+    current_month_earned_points: number;
+    carry_forward_sales: number;
+  };
+  transactions: ReferredSale[];
+  redemptions: RewardRedemption[];
+  ledger: PointsLedgerEntry[];
+}
+
+export default function PlumberProfilePage({ plumberId, currencySymbol = 'Rs.', onBack, onEditPlumber }: Props) {
+  const [data, setData] = useState<ProfileResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState('');
+  const [activeSubTab, setActiveSubTab] = useState<'transactions' | 'redemptions' | 'ledger'>('transactions');
+
+  async function loadProfile() {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await apiFetch<ProfileResponse>(`/api/loyalty/plumbers/${plumberId}`);
+      setData(res);
+    } catch (err: any) {
+      setError(err.message || 'Failed to load plumber profile');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadProfile();
+  }, [plumberId]);
+
+  async function handleStatusToggle(nextStatus: 'Active' | 'Suspended' | 'Inactive') {
+    setError('');
+    setMsg('');
+    try {
+      await apiFetch(`/api/loyalty/plumbers/${plumberId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ account_status: nextStatus }),
+      });
+      setMsg(`Account status updated to ${nextStatus}`);
+      await loadProfile();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  async function handleVerifySale(saleId: number) {
+    setBusyId(saleId);
+    setError('');
+    setMsg('');
+    try {
+      await apiFetch(`/api/loyalty/sales/${saleId}/verify`, { method: 'POST' });
+      setMsg('Referral verified and points recalculated.');
+      await loadProfile();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleReverseSale(saleId: number, status: 'Cancelled' | 'Returned') {
+    setBusyId(saleId);
+    setError('');
+    setMsg('');
+    try {
+      await apiFetch(`/api/loyalty/sales/${saleId}/reverse`, {
+        method: 'POST',
+        body: JSON.stringify({ status }),
+      });
+      setMsg(`Invoice marked as ${status} and points reversed.`);
+      await loadProfile();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setMsg('');
+    try {
+      const dataUrl = await resizeImageToDataUrl(file, 320);
+      await apiFetch(`/api/loyalty/plumbers/${plumberId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ profile_picture: dataUrl }),
+      });
+      setMsg('Plumber profile photo updated.');
+      await loadProfile();
+    } catch (err: any) {
+      setError(err.message || 'Failed to update photo');
+    }
+  }
+
+  if (loading && !data) {
+    return <div className="p-6 text-sm text-slate-500">Loading plumber profile...</div>;
+  }
+
+  if (!data) {
+    return (
+      <div className="space-y-4">
+        <button onClick={onBack} className="inline-flex items-center gap-1.5 text-sm text-blue-700 hover:underline cursor-pointer">
+          <ArrowLeft className="w-4 h-4" /> Back to All Plumbers
+        </button>
+        <div className="bg-red-50 border border-red-200 text-red-700 p-4 rounded-xl text-sm">{error || 'Profile not found'}</div>
+      </div>
+    );
+  }
+
+  const { plumber, tierInfo, stats, transactions, redemptions, ledger } = data;
+  const tierStyle = TIER_STYLES[plumber.membership_level] || TIER_STYLES.Bronze;
+
+  return (
+    <div className="space-y-6">
+      {/* Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          onClick={onBack}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-medium text-slate-700 cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          Back to All Plumbers
+        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {onEditPlumber && (
+            <button
+              onClick={() => onEditPlumber(plumber)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              Edit Profile
+            </button>
+          )}
+          {plumber.account_status === 'Active' ? (
+            <button
+              onClick={() => handleStatusToggle('Suspended')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-semibold cursor-pointer"
+            >
+              <UserX className="w-3.5 h-3.5" />
+              Suspend Account
+            </button>
+          ) : (
+            <button
+              onClick={() => handleStatusToggle('Active')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              Activate Account
+            </button>
+          )}
+        </div>
+      </div>
+
+      {error && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{error}</div>}
+      {msg && <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-xl text-sm">{msg}</div>}
+
+      {/* Hero Profile + Personal Information */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className={`rounded-2xl bg-gradient-to-br ${tierStyle.card} p-6 shadow-md flex flex-col justify-between`}>
+          <div className="flex items-start gap-4">
+            <div className="relative group shrink-0">
+              <PlumberAvatar name={plumber.full_name} src={plumber.profile_picture} size="lg" />
+              <label
+                title="Upload / Change Photo"
+                className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-white text-navy-900 shadow-md border border-slate-200 flex items-center justify-center cursor-pointer hover:bg-blue-50 transition"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
+              </label>
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-mono bg-white/15 px-2 py-0.5 rounded">{plumber.plumber_code}</span>
+                <span
+                  className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${
+                    plumber.account_status === 'Active'
+                      ? 'bg-emerald-400/20 text-emerald-100 border border-emerald-300/40'
+                      : 'bg-red-400/20 text-red-100 border border-red-300/40'
+                  }`}
+                >
+                  {plumber.account_status}
+                </span>
+              </div>
+              <h2 className="text-xl font-bold mt-1.5 truncate">{plumber.full_name}</h2>
+              <p className="text-xs text-white/80 mt-0.5 flex items-center gap-1">
+                <Phone className="w-3 h-3" /> {plumber.mobile_number}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-6 pt-4 border-t border-white/15 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-white/80 uppercase tracking-wide font-semibold">Current Level</span>
+              <span className="font-bold text-sm">{plumber.membership_level.toUpperCase()} MEMBER</span>
+            </div>
+            {tierInfo.nextLevel ? (
+              <>
+                <div className="w-full bg-black/25 h-2 rounded-full overflow-hidden">
+                  <div className="bg-white h-full rounded-full transition-all" style={{ width: `${tierInfo.progressPct}%` }} />
+                </div>
+                <div className="text-[11px] text-white/85 flex justify-between">
+                  <span>{formatRs(tierInfo.lifetimeSales, currencySymbol)}</span>
+                  <span>
+                    {formatRs(tierInfo.remainingToNext, currencySymbol)} to {tierInfo.nextLevel}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div className="text-xs text-white/90 font-medium">Top Platinum Tier Achieved</div>
+            )}
+          </div>
+        </div>
+
+        {/* Personal Info Grid */}
+        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
+          <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-4">Personal Information</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+            <div>
+              <div className="text-xs text-slate-400">Full Name</div>
+              <div className="font-semibold text-slate-900 mt-0.5">{plumber.full_name}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">Mobile Number</div>
+              <div className="font-semibold text-slate-900 mt-0.5">{plumber.mobile_number}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">Plumber ID</div>
+              <div className="font-mono font-bold text-navy-900 mt-0.5">{plumber.plumber_code}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">Referral Code</div>
+              <div className="font-mono font-bold text-blue-700 mt-0.5">{plumber.referral_code}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">Registration Date</div>
+              <div className="font-medium text-slate-800 mt-0.5">{plumber.registration_date}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">Membership Level</div>
+              <div className="mt-1">
+                <MembershipBadge level={plumber.membership_level} size="md" />
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">Account Status</div>
+              <div className="mt-1">
+                <span
+                  className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                    plumber.account_status === 'Active'
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : plumber.account_status === 'Suspended'
+                        ? 'bg-red-50 text-red-700 border border-red-200'
+                        : 'bg-slate-100 text-slate-700 border border-slate-300'
+                  }`}
+                >
+                  {plumber.account_status}
+                </span>
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-400">Portal Username</div>
+              <div className="font-mono text-slate-700 mt-0.5">{plumber.username || '-'}</div>
+            </div>
+            <div className="sm:col-span-2 lg:col-span-4">
+              <div className="text-xs text-slate-400 flex items-center gap-1">
+                <MapPin className="w-3 h-3" /> Address
+              </div>
+              <div className="font-medium text-slate-800 mt-0.5">{plumber.address || 'No address recorded'}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Performance Statistics (All 8 Required Metrics) */}
+      <div>
+        <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-3">Performance Statistics</h3>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <div className="text-xs text-slate-500">Total Referred Sales</div>
+            <div className="text-xl font-bold text-navy-900 mt-1">{formatRs(stats.total_referred_sales, currencySymbol)}</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">Carry-forward: {formatRs(stats.carry_forward_sales, currencySymbol)}</div>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <div className="text-xs text-slate-500">Total Customers</div>
+            <div className="text-xl font-bold text-slate-900 mt-1">{formatNumber(stats.total_customers)}</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">Verified referrals</div>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <div className="text-xs text-slate-500">Total Earned Points</div>
+            <div className="text-xl font-bold text-blue-700 mt-1">{formatNumber(stats.total_earned_points)} pts</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">Rs. 100 = 1 Point</div>
+          </div>
+          <div className="bg-emerald-50 p-4 rounded-xl border border-emerald-200">
+            <div className="text-xs text-emerald-800 font-medium">Available Points</div>
+            <div className="text-xl font-bold text-emerald-900 mt-1">{formatNumber(stats.available_points)} pts</div>
+            <div className="text-[11px] text-emerald-700 mt-0.5">Credit: {formatRs(stats.available_points, currencySymbol)}</div>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <div className="text-xs text-slate-500">Redeemed Points</div>
+            <div className="text-xl font-bold text-amber-700 mt-1">{formatNumber(stats.redeemed_points)} pts</div>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <div className="text-xs text-slate-500">Total Reward Value</div>
+            <div className="text-xl font-bold text-slate-900 mt-1">{formatRs(stats.total_reward_value, currencySymbol)}</div>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <div className="text-xs text-slate-500 flex items-center gap-1">
+              <TrendingUp className="w-3.5 h-3.5 text-blue-600" /> Current Month Sales
+            </div>
+            <div className="text-xl font-bold text-slate-900 mt-1">{formatRs(stats.current_month_sales, currencySymbol)}</div>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <div className="text-xs text-slate-500 flex items-center gap-1">
+              <Wallet className="w-3.5 h-3.5 text-indigo-600" /> Current Month Points
+            </div>
+            <div className="text-xl font-bold text-indigo-700 mt-1">{formatNumber(stats.current_month_earned_points)} pts</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Sub-tabs: Transaction History, Redemptions, Points Ledger */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50">
+          <div className="flex gap-2">
+            <button
+              onClick={() => setActiveSubTab('transactions')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                activeSubTab === 'transactions' ? 'bg-navy-800 text-white' : 'text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              Transaction History ({transactions.length})
+            </button>
+            <button
+              onClick={() => setActiveSubTab('redemptions')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                activeSubTab === 'redemptions' ? 'bg-navy-800 text-white' : 'text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              Reward Redemptions ({redemptions.length})
+            </button>
+            <button
+              onClick={() => setActiveSubTab('ledger')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                activeSubTab === 'ledger' ? 'bg-navy-800 text-white' : 'text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              Points Audit Ledger ({ledger.length})
+            </button>
+          </div>
+        </div>
+
+        {activeSubTab === 'transactions' && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-navy-900 text-white text-xs uppercase">
+                <tr>
+                  <th className="px-4 py-3 text-left">Invoice #</th>
+                  <th className="px-4 py-3 text-left">Customer Name</th>
+                  <th className="px-4 py-3 text-left">Invoice Date</th>
+                  <th className="px-4 py-3 text-right">Invoice Amount</th>
+                  <th className="px-4 py-3 text-right">Eligible Sales</th>
+                  <th className="px-4 py-3 text-right">Points Earned</th>
+                  <th className="px-4 py-3 text-center">Transaction Status</th>
+                  <th className="px-4 py-3 text-center">Payment Status</th>
+                  <th className="px-4 py-3 text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {transactions.map((tx) => (
+                  <tr key={tx.id} className="hover:bg-slate-50">
+                    <td className="px-4 py-3 font-semibold text-navy-900">{tx.invoice_number}</td>
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-slate-900">{tx.customer_name}</div>
+                      {tx.customer_mobile && <div className="text-xs text-slate-400">{tx.customer_mobile}</div>}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">{tx.invoice_date}</td>
+                    <td className="px-4 py-3 text-right">{formatRs(tx.total_invoice_amount, currencySymbol)}</td>
+                    <td className="px-4 py-3 text-right font-medium text-slate-900">
+                      {formatRs(tx.eligible_sales_amount, currencySymbol)}
+                    </td>
+                    <td className="px-4 py-3 text-right font-bold text-blue-700">
+                      {tx.points_earned > 0 ? `+${formatNumber(tx.points_earned)}` : '0'}
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${
+                          tx.transaction_status === 'Verified'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : tx.transaction_status === 'Pending'
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-red-50 text-red-700'
+                        }`}
+                      >
+                        {tx.transaction_status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${
+                          tx.payment_status === 'Paid'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : tx.payment_status === 'Partial'
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-red-50 text-red-700'
+                        }`}
+                      >
+                        {tx.payment_status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <div className="inline-flex items-center gap-1">
+                        {tx.transaction_status === 'Pending' && (
+                          <button
+                            disabled={busyId === tx.id}
+                            onClick={() => handleVerifySale(tx.id)}
+                            title="Verify Referral"
+                            className="p-1.5 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {(tx.transaction_status === 'Verified' || tx.transaction_status === 'Pending') && (
+                          <>
+                            <button
+                              disabled={busyId === tx.id}
+                              onClick={() => handleReverseSale(tx.id, 'Returned')}
+                              title="Mark Returned & Reverse Points"
+                              className="p-1.5 rounded bg-amber-50 text-amber-700 hover:bg-amber-100 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              disabled={busyId === tx.id}
+                              onClick={() => handleReverseSale(tx.id, 'Cancelled')}
+                              title="Mark Cancelled & Reverse Points"
+                              className="p-1.5 rounded bg-red-50 text-red-700 hover:bg-red-100 cursor-pointer"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {transactions.length === 0 && (
+                  <tr>
+                    <td colSpan={9} className="px-4 py-8 text-center text-slate-400">
+                      No referred transactions recorded for this plumber yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {activeSubTab === 'redemptions' && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-100 text-slate-700 text-xs uppercase">
+                <tr>
+                  <th className="px-4 py-3 text-left">Requested At</th>
+                  <th className="px-4 py-3 text-left">Milestone</th>
+                  <th className="px-4 py-3 text-right">Points</th>
+                  <th className="px-4 py-3 text-right">Reward Value</th>
+                  <th className="px-4 py-3 text-center">Status</th>
+                  <th className="px-4 py-3 text-left">Notes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {redemptions.map((r) => (
+                  <tr key={r.id}>
+                    <td className="px-4 py-3 text-slate-600">{r.requested_at}</td>
+                    <td className="px-4 py-3 font-medium text-slate-900 flex items-center gap-1.5">
+                      <Gift className="w-4 h-4 text-blue-600" />
+                      {r.milestone_title}
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold">{formatNumber(r.required_points)} pts</td>
+                    <td className="px-4 py-3 text-right font-semibold text-emerald-700">{formatRs(r.reward_value, currencySymbol)}</td>
+                    <td className="px-4 py-3 text-center">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${
+                          r.status === 'Approved'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : r.status === 'Pending'
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-red-50 text-red-700'
+                        }`}
+                      >
+                        {r.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">{r.admin_notes || r.plumber_notes || '-'}</td>
+                  </tr>
+                ))}
+                {redemptions.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                      No reward redemption requests yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {activeSubTab === 'ledger' && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-100 text-slate-700 text-xs uppercase">
+                <tr>
+                  <th className="px-4 py-3 text-left">Date / Time</th>
+                  <th className="px-4 py-3 text-left">Type</th>
+                  <th className="px-4 py-3 text-right">Points</th>
+                  <th className="px-4 py-3 text-left">Description</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {ledger.map((l) => (
+                  <tr key={l.id}>
+                    <td className="px-4 py-2.5 text-xs text-slate-500">{l.created_at}</td>
+                    <td className="px-4 py-2.5">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold ${
+                          l.entry_type === 'EARN'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : l.entry_type === 'REDEEM'
+                              ? 'bg-blue-50 text-blue-700'
+                              : 'bg-red-50 text-red-700'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        {l.entry_type}
+                      </span>
+                    </td>
+                    <td className={`px-4 py-2.5 text-right font-bold ${l.points >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                      {l.points >= 0 ? `+${formatNumber(l.points)}` : formatNumber(l.points)}
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-700">{l.description}</td>
+                  </tr>
+                ))}
+                {ledger.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-slate-400">
+                      No ledger entries recorded.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
