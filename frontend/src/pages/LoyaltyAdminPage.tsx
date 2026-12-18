@@ -23,6 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../api';
+import { useAppStore } from '../store/appStore';
 import {
   MembershipBadge,
   MembershipDonutChart,
@@ -50,8 +51,11 @@ interface Props {
 type AdminTab = 'overview' | 'plumbers' | 'sales' | 'redemptions';
 
 export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
+  const { user } = useAppStore();
+  const isAdmin = user?.role === 'Admin';
   const [tab, setTab] = useState<AdminTab>('overview');
   const [selectedPlumberId, setSelectedPlumberId] = useState<number | null>(null);
+  const [focusAnalyticsOnOpen, setFocusAnalyticsOnOpen] = useState(false);
 
   // Overview state & filters
   const [dateFrom, setDateFrom] = useState('');
@@ -445,8 +449,10 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
         <PlumberProfilePage
           plumberId={selectedPlumberId}
           currencySymbol={currencySymbol}
+          scrollToAnalytics={focusAnalyticsOnOpen}
           onBack={() => {
             setSelectedPlumberId(null);
+            setFocusAnalyticsOnOpen(false);
             refreshAll();
           }}
           onEditPlumber={(p) => openEditPlumberModal(p)}
@@ -969,12 +975,27 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
                       <td className="px-3 py-3 text-center whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
-                            onClick={() => setSelectedPlumberId(p.id)}
+                            onClick={() => {
+                              setFocusAnalyticsOnOpen(false);
+                              setSelectedPlumberId(p.id);
+                            }}
                             title="View Full Profile"
                             className="p-1.5 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
+                          {isAdmin && (
+                            <button
+                              onClick={() => {
+                                setFocusAnalyticsOnOpen(true);
+                                setSelectedPlumberId(p.id);
+                              }}
+                              title="Admin Only: Monthly & Yearly Sales Graphs"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-navy-900 text-white hover:bg-navy-800 text-[11px] font-semibold cursor-pointer"
+                            >
+                              <BarChart3 className="w-3 h-3" /> Graphs
+                            </button>
+                          )}
                           <button
                             onClick={() => openEditPlumberModal(p)}
                             title="Edit Plumber Details"

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -37,6 +37,7 @@ import { MembershipTierInfo, PlumberSummary, PointsLedgerEntry, ReferredSale, Re
 interface Props {
   plumberId: number;
   currencySymbol?: string;
+  scrollToAnalytics?: boolean;
   onBack: () => void;
   onEditPlumber?: (p: PlumberSummary) => void;
 }
@@ -87,9 +88,16 @@ interface ProfileResponse {
   ledger: PointsLedgerEntry[];
 }
 
-export default function PlumberProfilePage({ plumberId, currencySymbol = 'Rs.', onBack, onEditPlumber }: Props) {
+export default function PlumberProfilePage({
+  plumberId,
+  currencySymbol = 'Rs.',
+  scrollToAnalytics = false,
+  onBack,
+  onEditPlumber,
+}: Props) {
   const { user } = useAppStore();
   const isAdmin = user?.role === 'Admin';
+  const analyticsSectionRef = useRef<HTMLDivElement | null>(null);
   const [data, setData] = useState<ProfileResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -120,6 +128,12 @@ export default function PlumberProfilePage({ plumberId, currencySymbol = 'Rs.', 
   useEffect(() => {
     loadProfile();
   }, [plumberId]);
+
+  useEffect(() => {
+    if (scrollToAnalytics && isAdmin && data?.analytics && analyticsSectionRef.current) {
+      analyticsSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [scrollToAnalytics, isAdmin, data?.analytics]);
 
   async function handleStatusToggle(nextStatus: 'Active' | 'Suspended' | 'Inactive') {
     setError('');
@@ -425,7 +439,7 @@ export default function PlumberProfilePage({ plumberId, currencySymbol = 'Rs.', 
           : [];
 
         return (
-          <div className="space-y-4 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
+          <div ref={analyticsSectionRef} className="space-y-4 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
