@@ -1,7 +1,7 @@
 import express from 'express';
 import { getDb, logAudit } from '../db.js';
 import { hashPassword } from '../auth.js';
-import { requireAuth, requirePermission } from '../middleware.js';
+import { requireAuth, requirePermission, requireRole } from '../middleware.js';
 import { roundMoney } from '../pricingHelper.js';
 import { getMembershipTierInfo, MEMBERSHIP_TIERS, recalculatePlumberLoyalty } from '../loyaltyEngine.js';
 
@@ -394,6 +394,179 @@ router.post('/plumbers', requireAuth, requirePermission('manage_loyalty'), (req,
   }
 });
 
+function buildPlumberAnalytics(transactions, redemptions) {
+  const monthMap = new Map();
+  const yearMap = new Map();
+  const customerMap = new Map();
+
+  const ensureMonth = (ym) => {
+    if (!monthMap.has(ym)) {
+      monthMap.set(ym, {
+        month: ym,
+        sales: 0,
+        invoice_total: 0,
+        pending_sales: 0,
+        earned_points: 0,
+        redeemed_points: 0,
+        invoices: 0,
+        verified_invoices: 0,
+      });
+    }
+    return monthMap.get(ym);
+  };
+
+  const ensureYear = (yr) => {
+    if (!yearMap.has(yr)) {
+      yearMap.set(yr, {
+        year: yr,
+        sales: 0,
+        invoice_total: 0,
+        pending_sales: 0,
+        earned_points: 0,
+        redeemed_points: 0,
+        invoices: 0,
+        verified_invoices: 0,
+      });
+    }
+    return yearMap.get(yr);
+  };
+
+  let totalValidInvoices = 0;
+  let totalPendingInvoices = 0;
+  let totalReversedInvoices = 0;
+  let firstSaleDate = null;
+  let lastSaleDate = null;
+
+  for (const t of transactions) {
+    const dateStr = String(t.invoice_date || t.created_at || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}/.test(dateStr)) continue;
+    const ym = dateStr.slice(0, 7);
+    const yr = dateStr.slice(0, 4);
+
+    if (t.transaction_status === 'Cancelled' || t.transaction_status === 'Returned') {
+      totalReversedInvoices += 1;
+      continue;
+    }
+
+    const mRec = ensureMonth(ym);
+    const yRec = ensureYear(yr);
+    const eligible = Number(t.eligible_sales_amount || 0);
+    const invAmt = Number(t.total_invoice_amount || eligible || 0);
+    const pts = Number(t.points_earned || 0);
+    const isVerifiedPaid = t.transaction_status === 'Verified' && t.payment_status === 'Paid';
+
+    totalValidInvoices += 1;
+    mRec.invoices += 1;
+    yRec.invoices += 1;
+    mRec.invoice_total = roundMoney(mRec.invoice_total + invAmt);
+    yRec.invoice_total = roundMoney(yRec.invoice_total + invAmt);
+
+    if (!firstSaleDate || dateStr < firstSaleDate) firstSaleDate = dateStr;
+    if (!lastSaleDate || dateStr > lastSaleDate) lastSaleDate = dateStr;
+
+    if (isVerifiedPaid) {
+      mRec.sales = roundMoney(mRec.sales + eligible);
+      yRec.sales = roundMoney(yRec.sales + eligible);
+      mRec.earned_points += pts;
+      yRec.earned_points += pts;
+      mRec.verified_invoices += 1;
+      yRec.verified_invoices += 1;
+    } else {
+      totalPendingInvoices += 1;
+      mRec.pending_sales = roundMoney(mRec.pending_sales + eligible);
+      yRec.pending_sales = roundMoney(yRec.pending_sales + eligible);
+    }
+
+    const custKey = `${t.customer_name || 'Walk-in Customer'}||${t.customer_mobile || ''}`;
+    if (!customerMap.has(custKey)) {
+      customerMap.set(custKey, {
+        customer_name: t.customer_name || 'Walk-in Customer',
+        customer_mobile: t.customer_mobile || '',
+        invoices: 0,
+        verified_sales: 0,
+        last_date: dateStr,
+      });
+    }
+    const cRec = customerMap.get(custKey);
+    cRec.invoices += 1;
+    if (isVerifiedPaid) {
+      cRec.verified_sales = roundMoney(cRec.verified_sales + eligible);
+    }
+    if (dateStr > cRec.last_date) cRec.last_date = dateStr;
+  }
+
+  for (const r of redemptions) {
+    if (r.status !== 'Approved') continue;
+    const dateStr = String(r.reviewed_at || r.requested_at || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}/.test(dateStr)) continue;
+    const ym = dateStr.slice(0, 7);
+    const yr = dateStr.slice(0, 4);
+    const pts = Number(r.required_points || 0);
+    ensureMonth(ym).redeemed_points += pts;
+    ensureYear(yr).redeemed_points += pts;
+  }
+
+  const currentYear = String(new Date().getFullYear());
+  if (!yearMap.has(currentYear)) {
+    ensureYear(currentYear);
+  }
+
+  const yearlySeries = [...yearMap.values()].sort((a, b) => a.year.localeCompare(b.year));
+  const availableYears = yearlySeries.map((y) => y.year).sort((a, b) => b.localeCompare(a));
+
+  const monthlyByYear = {};
+  for (const yr of availableYears) {
+    const months = [];
+    for (let m = 1; m <= 12; m += 1) {
+      const ym = `${yr}-${String(m).padStart(2, '0')}`;
+      const existing = monthMap.get(ym);
+      months.push(
+        existing || {
+          month: ym,
+          sales: 0,
+          invoice_total: 0,
+          pending_sales: 0,
+          earned_points: 0,
+          redeemed_points: 0,
+          invoices: 0,
+          verified_invoices: 0,
+        }
+      );
+    }
+    monthlyByYear[yr] = months;
+  }
+
+  const allActiveMonths = [...monthMap.values()].sort((a, b) => a.month.localeCompare(b.month));
+  const activeSalesMonths = allActiveMonths.filter((m) => m.sales > 0);
+  const bestMonth = activeSalesMonths.reduce((best, cur) => (!best || cur.sales > best.sales ? cur : best), null);
+  const bestYear = yearlySeries.filter((y) => y.sales > 0).reduce((best, cur) => (!best || cur.sales > best.sales ? cur : best), null);
+
+  const totalVerifiedSales = roundMoney(yearlySeries.reduce((s, y) => s + y.sales, 0));
+  const totalVerifiedCount = yearlySeries.reduce((s, y) => s + y.verified_invoices, 0);
+
+  return {
+    yearlySeries,
+    availableYears,
+    monthlyByYear,
+    allActiveMonths,
+    summary: {
+      best_month: bestMonth,
+      best_year: bestYear,
+      avg_monthly_sales: activeSalesMonths.length > 0 ? roundMoney(totalVerifiedSales / activeSalesMonths.length) : 0,
+      avg_invoice_value: totalVerifiedCount > 0 ? roundMoney(totalVerifiedSales / totalVerifiedCount) : 0,
+      active_months_count: activeSalesMonths.length,
+      total_valid_invoices: totalValidInvoices,
+      total_pending_invoices: totalPendingInvoices,
+      total_reversed_invoices: totalReversedInvoices,
+      first_sale_date: firstSaleDate,
+      last_sale_date: lastSaleDate,
+      top_customers: [...customerMap.values()]
+        .sort((a, b) => b.verified_sales - a.verified_sales || b.invoices - a.invoices)
+        .slice(0, 8),
+    },
+  };
+}
+
 // Individual plumber profile
 router.get('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
   const { id } = req.params;
@@ -455,6 +628,7 @@ router.get('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), (r
   );
 
   const tierInfo = getMembershipTierInfo(plumber.lifetime_referred_sales);
+  const analytics = req.user.role === 'Admin' ? buildPlumberAnalytics(transactions, redemptions) : null;
 
   res.json({
     plumber,
@@ -470,9 +644,30 @@ router.get('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), (r
       current_month_earned_points: currentMonthPoints,
       carry_forward_sales: plumber.carry_forward_sales,
     },
+    analytics,
     transactions,
     redemptions,
     ledger,
+  });
+});
+
+// Strict Admin-only endpoint for plumber sales analytics (month-wise & year-wise)
+router.get('/plumbers/:id/analytics', requireAuth, requireRole('Admin'), (req, res) => {
+  const { id } = req.params;
+  const db = getDb();
+  const plumber = db.prepare('SELECT id, plumber_code, full_name FROM plumbers WHERE id = ?').get(id);
+  if (!plumber) return res.status(404).json({ error: 'Plumber not found' });
+
+  const transactions = db
+    .prepare('SELECT * FROM referred_sales WHERE plumber_id = ? ORDER BY invoice_date DESC, id DESC')
+    .all(id);
+  const redemptions = db
+    .prepare('SELECT * FROM reward_redemptions WHERE plumber_id = ? ORDER BY requested_at DESC, id DESC')
+    .all(id);
+
+  res.json({
+    plumber,
+    analytics: buildPlumberAnalytics(transactions, redemptions),
   });
 });
 

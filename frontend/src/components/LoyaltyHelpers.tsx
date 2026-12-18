@@ -139,7 +139,7 @@ export function PlumberAvatar({
   );
 }
 
-function formatMonthLabel(ym: string): string {
+export function formatMonthLabel(ym: string): string {
   if (!ym || ym.length < 7) return ym;
   const [y, m] = ym.split('-');
   const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -319,3 +319,185 @@ export function MembershipDonutChart({
     </div>
   );
 }
+
+export interface PlumberPeriodPoint {
+  month?: string;
+  year?: string;
+  sales: number;
+  invoice_total?: number;
+  pending_sales: number;
+  earned_points: number;
+  redeemed_points: number;
+  invoices: number;
+  verified_invoices: number;
+}
+
+function compactMetric(val: number): string {
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1)}M`;
+  if (val >= 1_000) return `${Math.round(val / 1_000)}k`;
+  return String(Math.round(val));
+}
+
+export function PlumberMonthlySalesChart({
+  data,
+  metric = 'sales',
+  currencySymbol = 'Rs.',
+  onSelectPeriod,
+}: {
+  data: PlumberPeriodPoint[];
+  metric?: 'sales' | 'points';
+  currencySymbol?: string;
+  onSelectPeriod?: (p: PlumberPeriodPoint) => void;
+}) {
+  if (!data || data.length === 0) {
+    return <div className="h-56 flex items-center justify-center text-xs text-slate-400">No monthly activity recorded yet</div>;
+  }
+
+  const maxVal = Math.max(
+    ...data.map((d) => (metric === 'points' ? d.earned_points : d.sales + d.pending_sales)),
+    1
+  );
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+        <span>Peak: {metric === 'points' ? `${formatNumber(maxVal)} pts` : formatRs(maxVal, currencySymbol)}</span>
+        <div className="flex items-center gap-3">
+          {metric === 'sales' ? (
+            <>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-xs bg-navy-800 inline-block" /> Verified Paid Sales
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-xs bg-amber-400 inline-block" /> Pending / Unpaid
+              </span>
+            </>
+          ) : (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-xs bg-emerald-600 inline-block" /> Points Earned
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="relative h-60 border-b border-slate-200 px-1 pt-6 pb-1 flex items-end gap-1.5 sm:gap-2 overflow-x-auto">
+        <div className="pointer-events-none absolute inset-x-0 top-6 bottom-7 flex flex-col justify-between">
+          <div className="border-t border-dashed border-slate-200/80 w-full" />
+          <div className="border-t border-dashed border-slate-200/80 w-full" />
+          <div className="border-t border-dashed border-slate-200/80 w-full" />
+        </div>
+
+        {data.map((d) => {
+          const ym = d.month || '';
+          const verified = metric === 'points' ? d.earned_points : d.sales;
+          const pending = metric === 'points' ? 0 : d.pending_sales;
+          const total = verified + pending;
+          const verifiedPct = verified > 0 ? Math.max(4, Math.round((verified / maxVal) * 100)) : 0;
+          const pendingPct = pending > 0 ? Math.max(3, Math.round((pending / maxVal) * 100)) : 0;
+
+          return (
+            <button
+              type="button"
+              key={ym}
+              onClick={() => onSelectPeriod?.(d)}
+              title={`${formatMonthLabel(ym)} — Verified: ${formatRs(d.sales, currencySymbol)} | Pending: ${formatRs(
+                d.pending_sales,
+                currencySymbol
+              )} | Points: ${formatNumber(d.earned_points)} (${d.invoices} inv)`}
+              className="relative z-10 flex-1 min-w-[34px] h-full flex flex-col items-center justify-end group cursor-pointer focus:outline-none"
+            >
+              <div className="text-[10px] font-semibold text-slate-700 mb-1 h-4 flex items-center">
+                {total > 0 ? compactMetric(total) : ''}
+              </div>
+              <div className="w-full max-w-[38px] flex-1 flex flex-col justify-end items-stretch">
+                {pendingPct > 0 && (
+                  <div
+                    style={{ height: `${pendingPct}%` }}
+                    className="w-full bg-amber-400 group-hover:bg-amber-500 rounded-t transition-all"
+                  />
+                )}
+                {verifiedPct > 0 ? (
+                  <div
+                    style={{ height: `${verifiedPct}%` }}
+                    className={`w-full transition-all ${pendingPct > 0 ? '' : 'rounded-t-md'} ${
+                      metric === 'points'
+                        ? 'bg-gradient-to-t from-emerald-600 to-teal-400 group-hover:from-emerald-700 group-hover:to-teal-500'
+                        : 'bg-gradient-to-t from-navy-900 to-blue-500 group-hover:from-blue-700 group-hover:to-cyan-500'
+                    }`}
+                  />
+                ) : (
+                  pendingPct === 0 && <div className="w-full h-[2px] bg-slate-200 rounded" />
+                )}
+              </div>
+              <div className="text-[10px] font-medium text-slate-500 mt-1.5 truncate max-w-full">
+                {formatMonthLabel(ym)}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function PlumberYearlySalesChart({
+  data,
+  currencySymbol = 'Rs.',
+}: {
+  data: PlumberPeriodPoint[];
+  currencySymbol?: string;
+}) {
+  if (!data || data.length === 0) {
+    return <div className="h-56 flex items-center justify-center text-xs text-slate-400">No yearly sales history available</div>;
+  }
+  const maxSales = Math.max(...data.map((d) => d.sales + d.pending_sales), 1);
+
+  return (
+    <div className="relative h-60 border-b border-slate-200 px-2 pt-6 pb-1 flex items-end gap-4 overflow-x-auto">
+      <div className="pointer-events-none absolute inset-x-0 top-6 bottom-8 flex flex-col justify-between">
+        <div className="border-t border-dashed border-slate-200/80 w-full" />
+        <div className="border-t border-dashed border-slate-200/80 w-full" />
+        <div className="border-t border-dashed border-slate-200/80 w-full" />
+      </div>
+
+      {data.map((y) => {
+        const verifiedPct = y.sales > 0 ? Math.max(6, Math.round((y.sales / maxSales) * 100)) : 0;
+        const pendingPct = y.pending_sales > 0 ? Math.max(4, Math.round((y.pending_sales / maxSales) * 100)) : 0;
+        return (
+          <div
+            key={y.year}
+            title={`Year ${y.year}: Verified ${formatRs(y.sales, currencySymbol)} | Pending ${formatRs(
+              y.pending_sales,
+              currencySymbol
+            )} | ${formatNumber(y.earned_points)} pts (${y.invoices} invoices)`}
+            className="relative z-10 flex-1 min-w-[64px] max-w-[120px] h-full flex flex-col items-center justify-end group"
+          >
+            <div className="text-[11px] font-bold text-navy-900 mb-1 text-center">
+              {y.sales + y.pending_sales > 0 ? formatRs(y.sales, currencySymbol) : 'Rs. 0'}
+            </div>
+            <div className="w-12 sm:w-14 flex-1 flex flex-col justify-end items-stretch">
+              {pendingPct > 0 && (
+                <div style={{ height: `${pendingPct}%` }} className="w-full bg-amber-400 rounded-t transition-all" />
+              )}
+              {verifiedPct > 0 ? (
+                <div
+                  style={{ height: `${verifiedPct}%` }}
+                  className={`w-full bg-gradient-to-t from-navy-900 via-blue-700 to-indigo-500 group-hover:from-blue-800 group-hover:to-cyan-500 transition-all shadow-xs ${
+                    pendingPct > 0 ? '' : 'rounded-t-lg'
+                  }`}
+                />
+              ) : (
+                pendingPct === 0 && <div className="w-full h-[3px] bg-slate-200 rounded" />
+              )}
+            </div>
+            <div className="mt-1.5 text-center">
+              <div className="text-xs font-bold text-slate-800">{y.year}</div>
+              <div className="text-[10px] text-slate-400">{y.invoices} inv</div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+

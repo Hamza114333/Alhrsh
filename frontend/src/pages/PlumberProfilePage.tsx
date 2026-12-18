@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  BarChart3,
+  Calendar,
   Camera,
   CheckCircle2,
   Edit3,
   Gift,
+  Lock,
   MapPin,
   Phone,
   RotateCcw,
@@ -16,7 +19,19 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../api';
-import { MembershipBadge, PlumberAvatar, TIER_STYLES, formatNumber, formatRs, resizeImageToDataUrl } from '../components/LoyaltyHelpers';
+import { useAppStore } from '../store/appStore';
+import {
+  MembershipBadge,
+  PlumberAvatar,
+  PlumberMonthlySalesChart,
+  PlumberPeriodPoint,
+  PlumberYearlySalesChart,
+  TIER_STYLES,
+  formatMonthLabel,
+  formatNumber,
+  formatRs,
+  resizeImageToDataUrl,
+} from '../components/LoyaltyHelpers';
 import { MembershipTierInfo, PlumberSummary, PointsLedgerEntry, ReferredSale, RewardRedemption } from '../types';
 
 interface Props {
@@ -24,6 +39,32 @@ interface Props {
   currencySymbol?: string;
   onBack: () => void;
   onEditPlumber?: (p: PlumberSummary) => void;
+}
+
+interface PlumberAnalytics {
+  yearlySeries: PlumberPeriodPoint[];
+  availableYears: string[];
+  monthlyByYear: Record<string, PlumberPeriodPoint[]>;
+  allActiveMonths: PlumberPeriodPoint[];
+  summary: {
+    best_month: PlumberPeriodPoint | null;
+    best_year: PlumberPeriodPoint | null;
+    avg_monthly_sales: number;
+    avg_invoice_value: number;
+    active_months_count: number;
+    total_valid_invoices: number;
+    total_pending_invoices: number;
+    total_reversed_invoices: number;
+    first_sale_date: string | null;
+    last_sale_date: string | null;
+    top_customers: Array<{
+      customer_name: string;
+      customer_mobile: string;
+      invoices: number;
+      verified_sales: number;
+      last_date: string;
+    }>;
+  };
 }
 
 interface ProfileResponse {
@@ -40,18 +81,24 @@ interface ProfileResponse {
     current_month_earned_points: number;
     carry_forward_sales: number;
   };
+  analytics?: PlumberAnalytics | null;
   transactions: ReferredSale[];
   redemptions: RewardRedemption[];
   ledger: PointsLedgerEntry[];
 }
 
 export default function PlumberProfilePage({ plumberId, currencySymbol = 'Rs.', onBack, onEditPlumber }: Props) {
+  const { user } = useAppStore();
+  const isAdmin = user?.role === 'Admin';
   const [data, setData] = useState<ProfileResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [activeSubTab, setActiveSubTab] = useState<'transactions' | 'redemptions' | 'ledger'>('transactions');
+  const [selectedYear, setSelectedYear] = useState<string>('');
+  const [chartMetric, setChartMetric] = useState<'sales' | 'points'>('sales');
+  const [focusedMonth, setFocusedMonth] = useState<string | null>(null);
 
   async function loadProfile() {
     setLoading(true);
@@ -59,6 +106,10 @@ export default function PlumberProfilePage({ plumberId, currencySymbol = 'Rs.', 
     try {
       const res = await apiFetch<ProfileResponse>(`/api/loyalty/plumbers/${plumberId}`);
       setData(res);
+      if (res.analytics?.availableYears?.length) {
+        setSelectedYear((prev) => (prev && (prev === 'ALL' || res.analytics!.availableYears.includes(prev)) ? prev : res.analytics!.availableYears[0]));
+      }
+      setFocusedMonth(null);
     } catch (err: any) {
       setError(err.message || 'Failed to load plumber profile');
     } finally {
@@ -362,6 +413,265 @@ export default function PlumberProfilePage({ plumberId, currencySymbol = 'Rs.', 
           </div>
         </div>
       </div>
+
+      {/* Strictly Admin-Only Sales Analytics (Month-wise & Year-wise Graphs) */}
+      {isAdmin && data.analytics && (() => {
+        const analytics = data.analytics;
+        const activeYear = selectedYear || analytics.availableYears[0] || String(new Date().getFullYear());
+        const monthlySeries =
+          activeYear === 'ALL' ? analytics.allActiveMonths : analytics.monthlyByYear[activeYear] || [];
+        const focusedTransactions = focusedMonth
+          ? transactions.filter((t) => String(t.invoice_date || '').startsWith(focusedMonth))
+          : [];
+
+        return (
+          <div className="space-y-4 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+                  <BarChart3 className="w-4 h-4 text-navy-800" />
+                  Plumber Sales History &amp; Performance Graphs
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-navy-900 text-white normal-case">
+                    <Lock className="w-2.5 h-2.5" /> Admin Only
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Month-wise and year-wise referred sales volume, points earned, and exact sale dates for {plumber.full_name}.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setChartMetric('sales')}
+                    className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                      chartMetric === 'sales' ? 'bg-navy-800 text-white' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Sales ({currencySymbol})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartMetric('points')}
+                    className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                      chartMetric === 'points' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Points Earned
+                  </button>
+                </div>
+                <select
+                  value={activeYear}
+                  onChange={(e) => {
+                    setSelectedYear(e.target.value);
+                    setFocusedMonth(null);
+                  }}
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white text-slate-800"
+                >
+                  {analytics.availableYears.map((yr) => (
+                    <option key={yr} value={yr}>
+                      Year {yr} (12 Months)
+                    </option>
+                  ))}
+                  <option value="ALL">All Months Timeline</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Admin Executive Summary Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <div className="text-[11px] text-slate-500">Best Month</div>
+                <div className="text-sm font-bold text-navy-900 mt-0.5">
+                  {analytics.summary.best_month ? formatMonthLabel(analytics.summary.best_month.month || '') : 'N/A'}
+                </div>
+                <div className="text-[11px] text-emerald-700 font-semibold">
+                  {analytics.summary.best_month ? formatRs(analytics.summary.best_month.sales, currencySymbol) : '-'}
+                </div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <div className="text-[11px] text-slate-500">Best Year</div>
+                <div className="text-sm font-bold text-navy-900 mt-0.5">
+                  {analytics.summary.best_year ? analytics.summary.best_year.year : 'N/A'}
+                </div>
+                <div className="text-[11px] text-blue-700 font-semibold">
+                  {analytics.summary.best_year ? formatRs(analytics.summary.best_year.sales, currencySymbol) : '-'}
+                </div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <div className="text-[11px] text-slate-500">Avg Monthly Sale</div>
+                <div className="text-sm font-bold text-slate-900 mt-0.5">
+                  {formatRs(analytics.summary.avg_monthly_sales, currencySymbol)}
+                </div>
+                <div className="text-[11px] text-slate-400">{analytics.summary.active_months_count} active month(s)</div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <div className="text-[11px] text-slate-500">Avg Per Invoice</div>
+                <div className="text-sm font-bold text-slate-900 mt-0.5">
+                  {formatRs(analytics.summary.avg_invoice_value, currencySymbol)}
+                </div>
+                <div className="text-[11px] text-slate-400">{analytics.summary.total_valid_invoices} valid invoice(s)</div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 col-span-2 sm:col-span-1">
+                <div className="text-[11px] text-slate-500 flex items-center gap-1">
+                  <Calendar className="w-3 h-3" /> Active Date Span
+                </div>
+                <div className="text-xs font-bold text-slate-900 mt-1">
+                  {analytics.summary.first_sale_date || 'N/A'}
+                </div>
+                <div className="text-[11px] text-slate-500">to {analytics.summary.last_sale_date || 'N/A'}</div>
+              </div>
+            </div>
+
+            {/* Dual Graphs: Month-Wise & Year-Wise */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <div className="lg:col-span-2 rounded-xl border border-slate-200 p-4 bg-slate-50/40">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                      Month-Wise Sales Graph ({activeYear === 'ALL' ? 'All Months' : activeYear})
+                    </h4>
+                    <p className="text-[11px] text-slate-400">Click any month bar to inspect sales from that month</p>
+                  </div>
+                  {focusedMonth && (
+                    <button
+                      type="button"
+                      onClick={() => setFocusedMonth(null)}
+                      className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Clear filter ({formatMonthLabel(focusedMonth)})
+                    </button>
+                  )}
+                </div>
+                <PlumberMonthlySalesChart
+                  data={monthlySeries}
+                  metric={chartMetric}
+                  currencySymbol={currencySymbol}
+                  onSelectPeriod={(p) => p.month && setFocusedMonth(p.month)}
+                />
+              </div>
+
+              <div className="rounded-xl border border-slate-200 p-4 bg-slate-50/40">
+                <div className="mb-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wide text-slate-800">Year-Wise Sales Graph</h4>
+                  <p className="text-[11px] text-slate-400">Annual verified &amp; pending referred sales</p>
+                </div>
+                <PlumberYearlySalesChart data={analytics.yearlySeries} currencySymbol={currencySymbol} />
+              </div>
+            </div>
+
+            {/* Focused Month Drill-down (shows exact sales & dates when a bar is clicked) */}
+            {focusedMonth && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4">
+                <div className="text-xs font-bold text-navy-900 mb-2">
+                  Sales Recorded in {formatMonthLabel(focusedMonth)} ({focusedTransactions.length} invoice(s))
+                </div>
+                {focusedTransactions.length === 0 ? (
+                  <div className="text-xs text-slate-500">No invoices recorded in {formatMonthLabel(focusedMonth)}.</div>
+                ) : (
+                  <div className="overflow-x-auto bg-white rounded-lg border border-blue-100">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-100 text-slate-600 uppercase">
+                        <tr>
+                          <th className="px-3 py-2 text-left">Date</th>
+                          <th className="px-3 py-2 text-left">Invoice #</th>
+                          <th className="px-3 py-2 text-left">Customer</th>
+                          <th className="px-3 py-2 text-right">Eligible Sale</th>
+                          <th className="px-3 py-2 text-right">Points</th>
+                          <th className="px-3 py-2 text-center">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {focusedTransactions.map((ft) => (
+                          <tr key={ft.id}>
+                            <td className="px-3 py-2 font-medium text-slate-700">{ft.invoice_date}</td>
+                            <td className="px-3 py-2 font-semibold text-navy-900">{ft.invoice_number}</td>
+                            <td className="px-3 py-2 text-slate-700">{ft.customer_name}</td>
+                            <td className="px-3 py-2 text-right font-semibold">{formatRs(ft.eligible_sales_amount, currencySymbol)}</td>
+                            <td className="px-3 py-2 text-right font-bold text-blue-700">+{formatNumber(ft.points_earned)}</td>
+                            <td className="px-3 py-2 text-center">{ft.transaction_status} / {ft.payment_status}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Year-wise Summary Table & Top Customers */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold uppercase text-slate-700">
+                  Year-Wise Sales Summary
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-100 text-slate-600 uppercase">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Year</th>
+                        <th className="px-3 py-2 text-right">Invoices</th>
+                        <th className="px-3 py-2 text-right">Verified Sales</th>
+                        <th className="px-3 py-2 text-right">Pending</th>
+                        <th className="px-3 py-2 text-right">Points</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {analytics.yearlySeries.map((y) => (
+                        <tr key={y.year} className="hover:bg-slate-50">
+                          <td className="px-3 py-2 font-bold text-navy-900">{y.year}</td>
+                          <td className="px-3 py-2 text-right">{y.invoices}</td>
+                          <td className="px-3 py-2 text-right font-semibold text-emerald-700">{formatRs(y.sales, currencySymbol)}</td>
+                          <td className="px-3 py-2 text-right text-amber-700">{formatRs(y.pending_sales, currencySymbol)}</td>
+                          <td className="px-3 py-2 text-right font-bold text-blue-700">+{formatNumber(y.earned_points)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold uppercase text-slate-700">
+                  Top Referred Customers
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-100 text-slate-600 uppercase">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Customer</th>
+                        <th className="px-3 py-2 text-right">Bills</th>
+                        <th className="px-3 py-2 text-right">Verified Sales</th>
+                        <th className="px-3 py-2 text-right">Last Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {analytics.summary.top_customers.map((c, idx) => (
+                        <tr key={`${c.customer_name}-${idx}`} className="hover:bg-slate-50">
+                          <td className="px-3 py-2">
+                            <div className="font-semibold text-slate-900">{c.customer_name}</div>
+                            {c.customer_mobile && <div className="text-[10px] text-slate-400">{c.customer_mobile}</div>}
+                          </td>
+                          <td className="px-3 py-2 text-right">{c.invoices}</td>
+                          <td className="px-3 py-2 text-right font-semibold text-navy-900">{formatRs(c.verified_sales, currencySymbol)}</td>
+                          <td className="px-3 py-2 text-right text-slate-500">{c.last_date}</td>
+                        </tr>
+                      ))}
+                      {analytics.summary.top_customers.length === 0 && (
+                        <tr>
+                          <td colSpan={4} className="px-3 py-4 text-center text-slate-400">
+                            No referred customer sales yet
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Sub-tabs: Transaction History, Redemptions, Points Ledger */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
