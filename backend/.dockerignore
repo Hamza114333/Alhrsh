@@ -1,0 +1,7 @@
+node_modules
+data/*.db*
+uploads/pricelists/_tmp
+uploads/pricelists/*.xlsx
+.env
+.env.local
+*.log
