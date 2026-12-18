@@ -22,6 +22,7 @@ import { apiFetch } from '../api';
 import { useAppStore } from '../store/appStore';
 import {
   MembershipBadge,
+  PartialReturnModal,
   PlumberAvatar,
   PlumberMonthlySalesChart,
   PlumberPeriodPoint,
@@ -107,6 +108,7 @@ export default function PlumberProfilePage({
   const [selectedYear, setSelectedYear] = useState<string>('');
   const [chartMetric, setChartMetric] = useState<'sales' | 'points'>('sales');
   const [focusedMonth, setFocusedMonth] = useState<string | null>(null);
+  const [returningSale, setReturningSale] = useState<ReferredSale | null>(null);
 
   async function loadProfile() {
     setLoading(true);
@@ -745,7 +747,12 @@ export default function PlumberProfilePage({
                     <td className="px-4 py-3 text-slate-600">{tx.invoice_date}</td>
                     <td className="px-4 py-3 text-right">{formatRs(tx.total_invoice_amount, currencySymbol)}</td>
                     <td className="px-4 py-3 text-right font-medium text-slate-900">
-                      {formatRs(tx.eligible_sales_amount, currencySymbol)}
+                      <div>{formatRs(tx.eligible_sales_amount, currencySymbol)}</div>
+                      {Number(tx.returned_amount || 0) > 0 && (
+                        <div className="text-[11px] font-semibold text-red-600">
+                          Returned: -{formatRs(tx.returned_amount, currencySymbol)}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right font-bold text-blue-700">
                       {tx.points_earned > 0 ? `+${formatNumber(tx.points_earned)}` : '0'}
@@ -790,10 +797,20 @@ export default function PlumberProfilePage({
                         )}
                         {(tx.transaction_status === 'Verified' || tx.transaction_status === 'Pending') && (
                           <>
+                            {Number(tx.eligible_sales_amount || 0) > 0 && (
+                              <button
+                                disabled={busyId === tx.id}
+                                onClick={() => setReturningSale(tx)}
+                                title="Partial / Leftover Goods Return (Deduct from Plumber Account)"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" /> Return
+                              </button>
+                            )}
                             <button
                               disabled={busyId === tx.id}
                               onClick={() => handleReverseSale(tx.id, 'Returned')}
-                              title="Mark Returned & Reverse Points"
+                              title="Full Return & Reverse All Points"
                               className="p-1.5 rounded bg-amber-50 text-amber-700 hover:bg-amber-100 cursor-pointer"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
@@ -922,6 +939,24 @@ export default function PlumberProfilePage({
           </div>
         )}
       </div>
+
+      {returningSale && (
+        <PartialReturnModal
+          sale={returningSale}
+          currencySymbol={currencySymbol}
+          onClose={() => setReturningSale(null)}
+          onSubmitted={async (res) => {
+            setReturningSale(null);
+            setMsg(
+              `Deducted ${formatRs(res.returned_amount, currencySymbol)} leftover return from ${plumber.full_name}'s account (Net sale: ${formatRs(
+                res.net_eligible_sales,
+                currencySymbol
+              )}).`
+            );
+            await loadProfile();
+          }}
+        />
+      )}
     </div>
   );
 }

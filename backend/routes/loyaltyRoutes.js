@@ -1013,6 +1013,82 @@ router.post('/sales/:id/verify', requireAuth, requirePermission('manage_loyalty'
   }
 });
 
+router.post('/sales/:id/partial-return', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
+  const { id } = req.params;
+  const { return_amount, reason, return_date } = req.body || {};
+  const amt = roundMoney(Number(return_amount || 0));
+  if (!Number.isFinite(amt) || amt <= 0) {
+    return res.status(400).json({ error: 'Return amount must be greater than 0' });
+  }
+
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM referred_sales WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Referred sale not found' });
+  if (existing.transaction_status === 'Cancelled') {
+    return res.status(400).json({ error: 'Cannot record return on a cancelled invoice' });
+  }
+
+  const curEligible = roundMoney(Number(existing.eligible_sales_amount || 0));
+  if (curEligible <= 0) {
+    return res.status(400).json({ error: 'No remaining eligible sale amount to return on this invoice' });
+  }
+  if (amt > curEligible) {
+    return res.status(400).json({
+      error: `Return amount (${amt}) cannot exceed remaining eligible sale amount (${curEligible})`,
+    });
+  }
+
+  const nextEligible = roundMoney(Math.max(0, curEligible - amt));
+  const nextReturnedTotal = roundMoney(Number(existing.returned_amount || 0) + amt);
+  const nextStatus = nextEligible === 0 ? 'Returned' : existing.transaction_status;
+  const dateLabel = return_date ? String(return_date).slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const noteTag = `[Return ${dateLabel}: -${amt}${reason ? ` (${String(reason).trim()})` : ''}]`;
+  const nextNotes = existing.notes ? `${existing.notes} | ${noteTag}` : noteTag;
+
+  db.exec('BEGIN');
+  try {
+    db.prepare(
+      `UPDATE referred_sales
+       SET eligible_sales_amount = ?,
+           returned_amount = ?,
+           transaction_status = ?,
+           notes = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextEligible, nextReturnedTotal, nextStatus, nextNotes, id);
+
+    if (existing.invoice_id) {
+      db.prepare('UPDATE invoices SET eligible_sales_amount = ?, referral_verified = ? WHERE id = ?').run(
+        nextEligible,
+        nextEligible > 0 && nextStatus === 'Verified' ? 1 : 0,
+        existing.invoice_id
+      );
+    }
+
+    const updatedPlumber = recalculatePlumberLoyalty(db, existing.plumber_id, req.user);
+    logAudit(
+      req.user,
+      'PARTIAL_GOODS_RETURN',
+      'referred_sale',
+      id,
+      `Deducted Rs. ${amt} leftover goods return on ${existing.invoice_number} (Net eligible: Rs. ${nextEligible})`,
+      { return_amount: amt, prev_eligible: curEligible, net_eligible: nextEligible, reason: reason || '' }
+    );
+    db.exec('COMMIT');
+    res.json({
+      ok: true,
+      returned_amount: amt,
+      total_returned_amount: nextReturnedTotal,
+      net_eligible_sales: nextEligible,
+      transaction_status: nextStatus,
+      plumber: updatedPlumber,
+    });
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+});
+
 router.post('/sales/:id/reverse', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
   const { id } = req.params;
   const { status, reason } = req.body || {};

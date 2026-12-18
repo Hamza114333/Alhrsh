@@ -1,6 +1,7 @@
-import React from 'react';
-import { Award, Crown, Medal, Shield } from 'lucide-react';
-import { MembershipLevel } from '../types';
+import React, { useState } from 'react';
+import { Award, Crown, Medal, RotateCcw, Shield, X } from 'lucide-react';
+import { apiFetch } from '../api';
+import { MembershipLevel, ReferredSale } from '../types';
 
 export function formatNumber(n: number | null | undefined): string {
   if (n === null || n === undefined || Number.isNaN(Number(n))) return '0';
@@ -497,6 +498,176 @@ export function PlumberYearlySalesChart({
           </div>
         );
       })}
+    </div>
+  );
+}
+
+export function PartialReturnModal({
+  sale,
+  currencySymbol = 'Rs.',
+  onClose,
+  onSubmitted,
+}: {
+  sale: ReferredSale;
+  currencySymbol?: string;
+  onClose: () => void;
+  onSubmitted: (res: { returned_amount: number; net_eligible_sales: number }) => void;
+}) {
+  const maxReturnable = Math.max(0, Number(sale.eligible_sales_amount || 0));
+  const [returnAmount, setReturnAmount] = useState('');
+  const [returnDate, setReturnDate] = useState(new Date().toISOString().slice(0, 10));
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const parsedAmt = Number(returnAmount || 0);
+  const validAmt = Number.isFinite(parsedAmt) && parsedAmt > 0 && parsedAmt <= maxReturnable;
+  const netAfter = validAmt ? Math.max(0, maxReturnable - parsedAmt) : maxReturnable;
+  const estPtsImpact = validAmt ? Math.floor(parsedAmt / 100) : 0;
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!validAmt) {
+      setError(`Enter a valid return amount between 1 and ${maxReturnable}`);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ returned_amount: number; net_eligible_sales: number }>(
+        `/api/loyalty/sales/${sale.id}/partial-return`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            return_amount: parsedAmt,
+            return_date: returnDate,
+            reason: reason.trim(),
+          }),
+        }
+      );
+      onSubmitted(res);
+    } catch (err: any) {
+      setError(err.message || 'Failed to record goods return');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl w-full max-w-md shadow-xl border border-slate-200 overflow-hidden">
+        <div className="px-5 py-4 bg-navy-900 text-white flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <RotateCcw className="w-4 h-4 text-amber-300" />
+            <h3 className="font-semibold text-sm">Leftover / Goods Return Adjustment</h3>
+          </div>
+          <button type="button" onClick={onClose} className="text-slate-300 hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+            <div className="flex justify-between">
+              <span className="text-slate-500">Invoice #:</span>
+              <span className="font-bold text-navy-900">{sale.invoice_number}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Customer:</span>
+              <span className="font-medium text-slate-900">{sale.customer_name}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Current Eligible Sales:</span>
+              <span className="font-bold text-emerald-700">{formatRs(maxReturnable, currencySymbol)}</span>
+            </div>
+            {Number(sale.returned_amount || 0) > 0 && (
+              <div className="flex justify-between">
+                <span className="text-slate-500">Previously Returned:</span>
+                <span className="font-semibold text-red-700">-{formatRs(sale.returned_amount, currencySymbol)}</span>
+              </div>
+            )}
+          </div>
+
+          {error && <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg text-xs">{error}</div>}
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-xs font-semibold text-slate-700">Returned Goods Amount ({currencySymbol}) *</label>
+              <button
+                type="button"
+                onClick={() => setReturnAmount(String(maxReturnable))}
+                className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+              >
+                Full Return ({formatRs(maxReturnable, currencySymbol)})
+              </button>
+            </div>
+            <input
+              type="number"
+              min="1"
+              max={maxReturnable}
+              step="0.01"
+              required
+              autoFocus
+              value={returnAmount}
+              onChange={(e) => setReturnAmount(e.target.value)}
+              placeholder={`Max ${maxReturnable}`}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Return Date</label>
+            <input
+              type="date"
+              value={returnDate}
+              onChange={(e) => setReturnDate(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Return Details / Items Returned (Optional)</label>
+            <input
+              type="text"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="e.g., Leftover 4 inch PPRC pipes & elbows returned after completion"
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+            />
+          </div>
+
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 space-y-1">
+            <div className="flex justify-between">
+              <span>New Net Eligible Sale:</span>
+              <span className="font-bold">{formatRs(netAfter, currencySymbol)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Estimated Points Deducted:</span>
+              <span className="font-bold text-red-700">~ -{formatNumber(estPtsImpact)} pts</span>
+            </div>
+            <p className="text-[11px] text-amber-800 pt-1">
+              Deducts directly from plumber&apos;s lifetime sales, points balance &amp; membership tier.
+            </p>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busy || !validAmt}
+              className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+            >
+              {busy ? 'Deducting...' : 'Deduct Return from Account'}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }

@@ -316,6 +316,7 @@ export interface ReferredSale {
   membership_level?: MembershipLevel;
   total_invoice_amount: number;
   eligible_sales_amount: number;
+  returned_amount?: number;
   payment_status: 'Unpaid' | 'Partial' | 'Paid';
   transaction_status: 'Pending' | 'Verified' | 'Cancelled' | 'Returned';
   points_earned: number;

@@ -29,6 +29,7 @@ import {
   MembershipDonutChart,
   MonthlyPointsChart,
   MonthlySalesBarChart,
+  PartialReturnModal,
   PlumberAvatar,
   RegistrationsTrendChart,
   formatNumber,
@@ -102,6 +103,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
 
   const [saleModalOpen, setSaleModalOpen] = useState(false);
   const [editingSale, setEditingSale] = useState<ReferredSale | null>(null);
+  const [returningSale, setReturningSale] = useState<ReferredSale | null>(null);
   const [sForm, setSForm] = useState({
     invoice_number: '',
     invoice_date: new Date().toISOString().slice(0, 10),
@@ -1114,7 +1116,12 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
                       </td>
                       <td className="px-3 py-3 text-right whitespace-nowrap">{formatRs(s.total_invoice_amount, currencySymbol)}</td>
                       <td className="px-3 py-3 text-right font-semibold text-slate-900 whitespace-nowrap">
-                        {formatRs(s.eligible_sales_amount, currencySymbol)}
+                        <div>{formatRs(s.eligible_sales_amount, currencySymbol)}</div>
+                        {Number(s.returned_amount || 0) > 0 && (
+                          <div className="text-[10px] font-semibold text-red-600">
+                            Returned: -{formatRs(s.returned_amount, currencySymbol)}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-center">
                         <span
@@ -1165,9 +1172,18 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
                           )}
                           {(s.transaction_status === 'Verified' || s.transaction_status === 'Pending') && (
                             <>
+                              {Number(s.eligible_sales_amount || 0) > 0 && (
+                                <button
+                                  onClick={() => setReturningSale(s)}
+                                  title="Partial / Leftover Goods Return (Deduct from Plumber Account)"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" /> Return
+                                </button>
+                              )}
                               <button
                                 onClick={() => handleReverseSale(s.id, 'Returned')}
-                                title="Mark Returned & Reverse Points"
+                                title="Full Return & Reverse All Points"
                                 className="p-1.5 rounded bg-amber-50 text-amber-700 hover:bg-amber-100 cursor-pointer"
                               >
                                 <RotateCcw className="w-3.5 h-3.5" />
@@ -1328,6 +1344,24 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
       )}
 
       {/* Add / Edit Referred Sale Modal */}
+      {returningSale && (
+        <PartialReturnModal
+          sale={returningSale}
+          currencySymbol={currencySymbol}
+          onClose={() => setReturningSale(null)}
+          onSubmitted={async (res) => {
+            setReturningSale(null);
+            setSuccessMsg(
+              `Deducted ${formatRs(res.returned_amount, currencySymbol)} returned goods from plumber account (Net eligible: ${formatRs(
+                res.net_eligible_sales,
+                currencySymbol
+              )}).`
+            );
+            await refreshAll();
+          }}
+        />
+      )}
+
       {saleModalOpen && (
         <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full shadow-xl overflow-hidden">
