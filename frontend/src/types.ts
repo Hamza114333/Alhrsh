@@ -405,7 +405,7 @@ export interface SupplierInvoice {
   other_items_discount_pct: number;
   other_items_discount_amount: number;
   other_items_subtype: string;
-  delivery_method: 'Company Delivered' | 'Self Pickup';
+  delivery_method: 'Company Delivered' | 'Self Pickup' | 'Site Delivery';
   delivery_date: string;
   delivery_charges: number;
   delivery_notes: string;

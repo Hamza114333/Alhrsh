@@ -317,11 +317,14 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
   const monthlySeries = Array.from(monthlyMap.values()).sort((a, b) => a.period.localeCompare(b.period));
   const yearlySeries = Array.from(yearlyMap.values()).sort((a, b) => a.period.localeCompare(b.period));
 
-  const companyDeliveredInvs = invoices.filter((i) => i.delivery_method !== 'Self Pickup');
+  const companyDeliveredInvs = invoices.filter((i) => !i.delivery_method || i.delivery_method === 'Company Delivered');
+  const siteDeliveredInvs = invoices.filter((i) => i.delivery_method === 'Site Delivery');
   const selfPickupInvs = invoices.filter((i) => i.delivery_method === 'Self Pickup');
   const deliveryBreakdown = {
     company_delivered_count: companyDeliveredInvs.length,
     company_delivered_amount: roundMoney(companyDeliveredInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0)),
+    site_delivery_count: siteDeliveredInvs.length,
+    site_delivery_amount: roundMoney(siteDeliveredInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0)),
     self_pickup_count: selfPickupInvs.length,
     self_pickup_amount: roundMoney(selfPickupInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0)),
     total_delivery_charges: totalDeliveryCharges,
@@ -347,6 +350,7 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
       total_debit_adjustments: totalDebitAdjustments,
       total_net_invoices: totalNetInvoices,
       total_delivery_charges: totalDeliveryCharges,
+      opening_balance: openingBal,
       remaining_outstanding_balance: remainingPayableBalance,
       all_time_gross_invoices: allTimeGrossInvoices,
       all_time_fixed_discounts: allTimeFixedDiscount,
@@ -634,7 +638,9 @@ function normalizeInvoicePayload(body) {
       other_items_discount_pct: dOther.pct,
       other_items_discount_amount: dOther.amt,
       other_items_subtype: String(body.other_items_subtype || '').trim(),
-      delivery_method: body.delivery_method === 'Self Pickup' ? 'Self Pickup' : 'Company Delivered',
+      delivery_method: ['Company Delivered', 'Self Pickup', 'Site Delivery'].includes(body.delivery_method)
+        ? body.delivery_method
+        : 'Company Delivered',
       delivery_date: String(body.delivery_date || '').slice(0, 10),
       delivery_charges: roundMoney(Number(body.delivery_charges || 0)),
       delivery_notes: String(body.delivery_notes || '').trim(),

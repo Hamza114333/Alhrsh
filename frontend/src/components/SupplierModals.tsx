@@ -108,7 +108,7 @@ export function SupplierAccountModal({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Opening Balance</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Opening / Previous Balance (Purana Khata)</label>
               <input
                 type="number"
                 step="0.01"
@@ -154,6 +154,94 @@ export function SupplierAccountModal({
   );
 }
 
+export function SupplierOpeningBalanceModal({
+  supplier,
+  currencySymbol = 'Rs.',
+  onClose,
+  onSaved,
+}: {
+  supplier: SupplierAccount;
+  currencySymbol?: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [openingBal, setOpeningBal] = useState(String(supplier.opening_balance ?? 0));
+  const [notes, setNotes] = useState(supplier.notes || '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr('');
+    try {
+      await apiFetch(`/api/suppliers/${supplier.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          opening_balance: Number(openingBal || 0),
+          notes,
+        }),
+      });
+      onSaved();
+    } catch (e: any) {
+      setErr(e.message || 'Failed to save opening balance');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl w-full max-w-md shadow-xl overflow-hidden">
+        <div className="px-5 py-4 bg-[#0b1f3a] text-white flex justify-between items-center">
+          <h3 className="font-semibold text-sm">Opening / Previous Balance — {supplier.name}</h3>
+          <button type="button" onClick={onClose} className="text-slate-300 hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5 text-sm">
+          {err && <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg text-xs">{err}</div>}
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
+            Enter your carried-forward previous khata balance owed to <strong>{supplier.name}</strong> before recording invoices here.
+            Use a negative value if you have advance credit with the company.
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Previous / Opening Payable Balance ({currencySymbol})
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              required
+              value={openingBal}
+              onChange={(e) => setOpeningBal(e.target.value)}
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-base font-bold text-[#0b1f3a]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Account / Khata Reference Notes</label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="e.g., Old khata balance verified up to 30 Nov 2026..."
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold cursor-pointer">
+              Cancel
+            </button>
+            <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-[#0b1f3a] hover:bg-[#13325c] text-white text-xs font-semibold cursor-pointer">
+              {busy ? 'Saving...' : 'Save Opening Balance'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 export function SupplierInvoiceModal({
   supplier,
   initial,
@@ -184,7 +272,9 @@ export function SupplierInvoiceModal({
   const [otherDiscAmt, setOtherDiscAmt] = useState(initial ? String(initial.other_items_discount_amount) : '0');
   const [otherSubtype, setOtherSubtype] = useState(initial?.other_items_subtype || '');
 
-  const [deliveryMethod, setDeliveryMethod] = useState<'Company Delivered' | 'Self Pickup'>(initial?.delivery_method || 'Company Delivered');
+  const [deliveryMethod, setDeliveryMethod] = useState<'Company Delivered' | 'Self Pickup' | 'Site Delivery'>(
+    initial?.delivery_method || 'Company Delivered'
+  );
   const [deliveryDate, setDeliveryDate] = useState(initial?.delivery_date || '');
   const [deliveryCharges, setDeliveryCharges] = useState(initial ? String(initial.delivery_charges || 0) : '0');
   const [deliveryNotes, setDeliveryNotes] = useState(initial?.delivery_notes || '');
@@ -474,8 +564,9 @@ export function SupplierInvoiceModal({
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Delivery Method</label>
                 <select value={deliveryMethod} onChange={(e) => setDeliveryMethod(e.target.value as any)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white">
-                  <option value="Company Delivered">Company Delivered (Dura Flow delivered to our address)</option>
-                  <option value="Self Pickup">Self Pickup (Picked up from Dura Flow shop/warehouse)</option>
+                  <option value="Company Delivered">Company Delivered (Delivered to our shop / warehouse)</option>
+                  <option value="Site Delivery">Direct Site Delivery (Delivered directly to working site)</option>
+                  <option value="Self Pickup">Self Pickup (Picked up from company shop / warehouse)</option>
                 </select>
               </div>
               <div>
@@ -491,7 +582,11 @@ export function SupplierInvoiceModal({
               type="text"
               value={deliveryNotes}
               onChange={(e) => setDeliveryNotes(e.target.value)}
-              placeholder="Delivery notes / vehicle / gate pass (optional)..."
+              placeholder={
+                deliveryMethod === 'Site Delivery'
+                  ? 'Working site name / location / vehicle / receiver (recommended)...'
+                  : 'Delivery notes / vehicle / gate pass (optional)...'
+              }
               className="mt-2 w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs"
             />
           </div>

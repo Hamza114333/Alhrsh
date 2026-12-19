@@ -3,6 +3,7 @@ import {
   Award,
   BarChart3,
   CheckCircle2,
+  MapPin,
   PackageCheck,
   PieChart,
   ShieldCheck,
@@ -10,6 +11,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { formatCurrency } from '../api';
+import { FlushTankIcon, PipeElbowIcon, WaterTankIcon } from './SupplierIcons';
 
 export interface SupplierSeriesPoint {
   period: string;
@@ -29,6 +31,8 @@ export interface SupplierSeriesPoint {
 interface DeliveryBreakdown {
   company_delivered_count: number;
   company_delivered_amount: number;
+  site_delivery_count: number;
+  site_delivery_amount: number;
   self_pickup_count: number;
   self_pickup_amount: number;
   total_delivery_charges: number;
@@ -140,7 +144,8 @@ export function SupplierDashboardCharts({
       }
     }
 
-    const compInvs = (invoices || []).filter((i) => i.delivery_method !== 'Self Pickup');
+    const compInvs = (invoices || []).filter((i) => !i.delivery_method || i.delivery_method === 'Company Delivered');
+    const siteInvs = (invoices || []).filter((i) => i.delivery_method === 'Site Delivery');
     const selfInvs = (invoices || []).filter((i) => i.delivery_method === 'Self Pickup');
 
     return {
@@ -149,6 +154,8 @@ export function SupplierDashboardCharts({
       deliveryBreakdown: {
         company_delivered_count: compInvs.length,
         company_delivered_amount: compInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0),
+        site_delivery_count: siteInvs.length,
+        site_delivery_amount: siteInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0),
         self_pickup_count: selfInvs.length,
         self_pickup_amount: selfInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0),
         total_delivery_charges: Number(k.total_delivery_charges || 0),
@@ -162,10 +169,10 @@ export function SupplierDashboardCharts({
     1
   );
 
-  // Category Mix Donut segments
-  const upvcVal = Number(cat.upvc_pprc?.gross_sales || 0);
-  const tankVal = Number(cat.water_tanks?.gross_sales || 0);
-  const otherVal = Number(cat.other_items?.gross_sales || 0);
+  // Category Mix Donut segments (Net amounts after discount)
+  const upvcVal = Number(cat.upvc_pprc?.net_purchase_amount ?? cat.upvc_pprc?.gross_sales ?? 0);
+  const tankVal = Number(cat.water_tanks?.net_purchase_amount ?? cat.water_tanks?.gross_sales ?? 0);
+  const otherVal = Number(cat.other_items?.net_purchase_amount ?? cat.other_items?.gross_sales ?? 0);
   const totalMix = upvcVal + tankVal + otherVal;
   const mixSegments = [
     {
@@ -174,7 +181,7 @@ export function SupplierDashboardCharts({
       value: upvcVal,
       color: '#10b981',
       gradId: 'url(#donutGradUpvc)',
-      icon: '/icons/elbow.png',
+      IconComp: PipeElbowIcon,
       badgeBg: 'from-emerald-500 to-teal-600',
     },
     {
@@ -183,7 +190,7 @@ export function SupplierDashboardCharts({
       value: tankVal,
       color: '#0ea5e9',
       gradId: 'url(#donutGradTank)',
-      icon: '/icons/water-tank.png',
+      IconComp: WaterTankIcon,
       badgeBg: 'from-sky-500 to-cyan-600',
     },
     {
@@ -192,7 +199,7 @@ export function SupplierDashboardCharts({
       value: otherVal,
       color: '#8b5cf6',
       gradId: 'url(#donutGradOther)',
-      icon: '/icons/flush-tank.png',
+      IconComp: FlushTankIcon,
       badgeBg: 'from-violet-500 to-purple-600',
     },
   ];
@@ -202,9 +209,12 @@ export function SupplierDashboardCharts({
   const segmentGap = activeSegmentsCount > 1 ? 4 : 0;
   let donutOffset = 0;
 
-  // Settlement & Discount stats
-  const totalObligation = Number(k.all_time_net_invoices || 0) + Number(k.all_time_adjustments_debit || 0);
-  const totalSettled = Number(k.all_time_payments || 0) + Number(k.all_time_adjustments_credit || 0);
+  // Settlement & Discount stats (including Opening / Previous Balance)
+  const openBal = Number(k.opening_balance || 0);
+  const totalObligation =
+    Math.max(0, openBal) + Number(k.all_time_net_invoices || 0) + Number(k.all_time_adjustments_debit || 0);
+  const totalSettled =
+    Math.max(0, -openBal) + Number(k.all_time_payments || 0) + Number(k.all_time_adjustments_credit || 0);
   const settledPct = totalObligation > 0 ? Math.min(100, Math.round((totalSettled / totalObligation) * 1000) / 10) : 0;
 
   const fixedPct = Number(calc.fixed_discount_pct || 0);
@@ -370,7 +380,7 @@ export function SupplierDashboardCharts({
             </div>
             <div>
               <h3 className="font-bold text-sm text-[#0b1f3a]">Category Mix &amp; Share</h3>
-              <p className="text-[11px] text-slate-500">Eligible vs Non-Eligible Sales Split</p>
+              <p className="text-[11px] text-slate-500">Net After-Discount Share Across Categories</p>
             </div>
           </div>
 
@@ -455,7 +465,7 @@ export function SupplierDashboardCharts({
                   </>
                 ) : (
                   <>
-                    <span className="text-[10px] uppercase tracking-wider font-bold text-slate-400">All Sales</span>
+                    <span className="text-[10px] uppercase tracking-wider font-bold text-slate-400">Net Sales</span>
                     <span className="text-lg font-extrabold text-[#0b1f3a] leading-tight mt-0.5">
                       {totalMix > 0 ? compactAmount(totalMix) : 'Rs. 0'}
                     </span>
@@ -482,9 +492,9 @@ export function SupplierDashboardCharts({
                   <div className="flex items-center justify-between text-xs">
                     <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
                       <span
-                        className={`w-5 h-5 rounded-md bg-gradient-to-br ${seg.badgeBg} flex items-center justify-center p-0.5 shrink-0`}
+                        className={`w-5 h-5 rounded-md bg-gradient-to-br ${seg.badgeBg} text-white flex items-center justify-center shrink-0`}
                       >
-                        <img src={seg.icon} alt={seg.shortLabel} className="w-full h-full object-contain" />
+                        <seg.IconComp className="w-3 h-3" />
                       </span>
                       {seg.label}
                     </span>
@@ -545,26 +555,38 @@ export function SupplierDashboardCharts({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            <div className="rounded-xl p-3 bg-gradient-to-br from-sky-50 to-white border border-sky-200 flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-sky-500 text-white flex items-center justify-center shrink-0">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+            <div className="rounded-xl p-3 bg-gradient-to-br from-sky-50 to-white border border-sky-200 flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-sky-500 text-white flex items-center justify-center shrink-0">
                 <Truck className="w-4 h-4" />
               </div>
-              <div className="text-xs">
-                <div className="font-bold text-sky-950">Company Delivered</div>
-                <div className="text-sky-700 font-semibold">
+              <div className="text-xs min-w-0">
+                <div className="font-bold text-sky-950 truncate">Company Delivered</div>
+                <div className="text-sky-700 font-semibold text-[11px]">
                   {deliveryBreakdown.company_delivered_count || 0} Inv •{' '}
                   {formatCurrency(deliveryBreakdown.company_delivered_amount || 0, currencySymbol)}
                 </div>
               </div>
             </div>
-            <div className="rounded-xl p-3 bg-gradient-to-br from-amber-50 to-white border border-amber-200 flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+            <div className="rounded-xl p-3 bg-gradient-to-br from-violet-50 to-white border border-violet-200 flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0">
+                <MapPin className="w-4 h-4" />
+              </div>
+              <div className="text-xs min-w-0">
+                <div className="font-bold text-violet-950 truncate">Direct Site Delivery</div>
+                <div className="text-violet-700 font-semibold text-[11px]">
+                  {deliveryBreakdown.site_delivery_count || 0} Inv •{' '}
+                  {formatCurrency(deliveryBreakdown.site_delivery_amount || 0, currencySymbol)}
+                </div>
+              </div>
+            </div>
+            <div className="rounded-xl p-3 bg-gradient-to-br from-amber-50 to-white border border-amber-200 flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
                 <PackageCheck className="w-4 h-4" />
               </div>
-              <div className="text-xs">
-                <div className="font-bold text-amber-950">Self Pickup</div>
-                <div className="text-amber-800 font-semibold">
+              <div className="text-xs min-w-0">
+                <div className="font-bold text-amber-950 truncate">Self Pickup</div>
+                <div className="text-amber-800 font-semibold text-[11px]">
                   {deliveryBreakdown.self_pickup_count || 0} Inv •{' '}
                   {formatCurrency(deliveryBreakdown.self_pickup_amount || 0, currencySymbol)}
                 </div>

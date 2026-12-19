@@ -12,7 +12,9 @@ import {
   Edit2,
   FileSpreadsheet,
   FileText,
+  History,
   Layers,
+  MapPin,
   Percent,
   Plus,
   Receipt,
@@ -33,9 +35,11 @@ import {
   SupplierAdjustmentModal,
   SupplierIncentiveModal,
   SupplierInvoiceModal,
+  SupplierOpeningBalanceModal,
   SupplierPaymentModal,
 } from '../components/SupplierModals';
 import { SupplierDashboardCharts } from '../components/SupplierCharts';
+import { FlushTankIcon, PipeElbowIcon, WaterTankIcon } from '../components/SupplierIcons';
 import {
   CompanySettings,
   SupplierAccount,
@@ -111,6 +115,7 @@ export default function SupplierAccountPage({ company }: Props) {
   const [paymentModal, setPaymentModal] = useState<{ open: boolean; edit?: SupplierPayment | null }>({ open: false });
   const [incentiveModal, setIncentiveModal] = useState<{ open: boolean; edit?: SupplierIncentive | null }>({ open: false });
   const [adjustmentModalOpen, setAdjustmentModalOpen] = useState(false);
+  const [openingBalanceModalOpen, setOpeningBalanceModalOpen] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [suppliersLoading, setSuppliersLoading] = useState(true);
@@ -362,6 +367,14 @@ export default function SupplierAccountPage({ company }: Props) {
               </button>
               <button
                 type="button"
+                onClick={() => setOpeningBalanceModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
+                title="Set or edit previous / old balance (Purana Khata)"
+              >
+                <History className="w-3.5 h-3.5" /> Opening Balance
+              </button>
+              <button
+                type="button"
                 onClick={() => refreshSupplierData()}
                 className="p-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-600 cursor-pointer"
                 title="Refresh"
@@ -449,14 +462,19 @@ export default function SupplierAccountPage({ company }: Props) {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-xs text-emerald-800 font-semibold">Total uPVC &amp; PPRC Sales</div>
-                    <div className="text-xl font-extrabold text-emerald-950 mt-1.5">{formatCurrency(k.total_upvc_pprc_sales || 0, sym)}</div>
+                    <div className="text-xl font-extrabold text-emerald-950 mt-1.5">
+                      {formatCurrency(cat.upvc_pprc?.net_purchase_amount ?? 0, sym)}
+                    </div>
                   </div>
-                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow-sm shrink-0 p-1.5">
-                    <img src="/icons/elbow.png" alt="uPVC & PPRC Elbow" className="w-full h-full object-contain" />
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <PipeElbowIcon className="w-4 h-4" />
                   </div>
                 </div>
-                <div className="mt-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
-                  <Sparkles className="w-3 h-3" /> Incentive-Eligible Category
+                <div className="text-[11px] text-emerald-700 mt-1.5 font-medium">
+                  Gross: {formatCurrency(k.total_upvc_pprc_sales || 0, sym)}
+                </div>
+                <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                  <Sparkles className="w-3 h-3" /> Net After Discount • Eligible
                 </div>
               </div>
 
@@ -464,54 +482,67 @@ export default function SupplierAccountPage({ company }: Props) {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-xs text-sky-900 font-semibold">Total Water Tanks Sales</div>
-                    <div className="text-xl font-extrabold text-sky-950 mt-1.5">{formatCurrency(k.total_water_tanks_sales || 0, sym)}</div>
+                    <div className="text-xl font-extrabold text-sky-950 mt-1.5">
+                      {formatCurrency(cat.water_tanks?.net_purchase_amount ?? 0, sym)}
+                    </div>
                   </div>
-                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-600 flex items-center justify-center shadow-sm shrink-0 p-1.5">
-                    <img src="/icons/water-tank.png" alt="Water Tank" className="w-full h-full object-contain" />
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <WaterTankIcon className="w-4 h-4" />
                   </div>
                 </div>
-                <div className="text-[11px] text-sky-700 mt-2 font-medium">Tracked separately (Non-Eligible)</div>
+                <div className="text-[11px] text-sky-700 mt-1.5 font-medium">
+                  Gross: {formatCurrency(k.total_water_tanks_sales || 0, sym)}
+                </div>
+                <div className="text-[10px] text-sky-600 mt-0.5 font-medium">Net After Discount • Non-Eligible</div>
               </div>
 
               <div className="relative overflow-hidden bg-gradient-to-br from-violet-50 via-white to-purple-50 border border-violet-200 rounded-2xl p-4 shadow-xs">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-xs text-violet-900 font-semibold">Total Other Items Sales</div>
-                    <div className="text-xl font-extrabold text-violet-950 mt-1.5">{formatCurrency(k.total_other_items_sales || 0, sym)}</div>
+                    <div className="text-xl font-extrabold text-violet-950 mt-1.5">
+                      {formatCurrency(cat.other_items?.net_purchase_amount ?? 0, sym)}
+                    </div>
                   </div>
-                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shadow-sm shrink-0 p-1.5">
-                    <img src="/icons/flush-tank.png" alt="Flush Tank & Other Items" className="w-full h-full object-contain" />
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <FlushTankIcon className="w-4 h-4" />
                   </div>
                 </div>
-                <div className="text-[11px] text-violet-700 mt-2 font-medium">Flush Tanks, Manhole, Garden Pipe</div>
+                <div className="text-[11px] text-violet-700 mt-1.5 font-medium">
+                  Gross: {formatCurrency(k.total_other_items_sales || 0, sym)}
+                </div>
+                <div className="text-[10px] text-violet-600 mt-0.5 font-medium">Flush Tanks, Manhole, Garden Pipe</div>
               </div>
 
               <div className="relative overflow-hidden bg-gradient-to-br from-blue-50 via-white to-indigo-50 border border-blue-200 rounded-2xl p-4 shadow-xs">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-xs text-blue-900 font-semibold">Total Purchase / Invoice Value</div>
-                    <div className="text-xl font-extrabold text-[#0b1f3a] mt-1.5">{formatCurrency(k.total_purchase_invoice_value || 0, sym)}</div>
+                    <div className="text-xl font-extrabold text-[#0b1f3a] mt-1.5">{formatCurrency(k.total_net_invoices || 0, sym)}</div>
                   </div>
                   <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
                     <Receipt className="w-4 h-4" />
                   </div>
                 </div>
                 <div className="text-[11px] text-blue-700 mt-2 font-medium">
-                  {k.invoice_count || 0} Invoice(s) • Net {formatCurrency(k.total_net_invoices || 0, sym)}
+                  {k.invoice_count || 0} Invoice(s) • Gross {formatCurrency(k.total_purchase_invoice_value || 0, sym)}
                 </div>
               </div>
 
               <div className="relative overflow-hidden bg-gradient-to-br from-[#0b1f3a] via-[#13325c] to-[#1d4ed8] text-white rounded-2xl p-4 shadow-md">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-xs text-blue-100 font-semibold">Total Sales (All Categories)</div>
-                    <div className="text-xl font-extrabold mt-1.5">{formatCurrency(k.total_sales_all_categories || 0, sym)}</div>
+                    <div className="text-xs text-blue-100 font-semibold">Total Sales (After Discount)</div>
+                    <div className="text-xl font-extrabold mt-1.5">{formatCurrency(k.total_net_invoices || 0, sym)}</div>
                   </div>
                   <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 text-cyan-200 flex items-center justify-center shrink-0">
                     <TrendingUp className="w-4 h-4" />
                   </div>
                 </div>
-                <div className="mt-2 inline-flex items-center gap-1 text-[11px] text-blue-100 font-medium">
+                <div className="text-[11px] text-blue-200 mt-1.5">
+                  Gross: {formatCurrency(k.total_sales_all_categories || 0, sym)}
+                </div>
+                <div className="mt-1 inline-flex items-center gap-1 text-[11px] text-blue-100 font-medium">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
                   Verified Invoices: {k.verified_invoice_count || 0}/{k.invoice_count || 0}
                 </div>
@@ -643,16 +674,29 @@ export default function SupplierAccountPage({ company }: Props) {
 
             {/* Section 8: Overall Supplier Account Totals */}
             <div className="bg-white border border-indigo-200/80 rounded-2xl p-5 space-y-3.5 shadow-sm">
-              <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-purple-600 text-white flex items-center justify-center shadow-xs shrink-0">
-                  <Scale className="w-4 h-4" />
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-purple-600 text-white flex items-center justify-center shadow-xs shrink-0">
+                    <Scale className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-sm text-[#0b1f3a]">Supplier Balance Summary (All-Time)</h3>
+                    <p className="text-[11px] text-slate-500">Outstanding = Opening Balance + Net Invoices − Payments − Adjustments</p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="font-bold text-sm text-[#0b1f3a]">Supplier Balance Summary (All-Time)</h3>
-                  <p className="text-[11px] text-slate-500">Outstanding = Net Invoices − Payments − Confirmed Account Adjustments</p>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpeningBalanceModalOpen(true)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-semibold cursor-pointer shrink-0"
+                >
+                  Edit Old Balance
+                </button>
               </div>
               <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <div className="bg-amber-50/60 border border-amber-200/80 p-2.5 rounded-xl flex justify-between items-center col-span-2">
+                  <span className="text-amber-900 font-medium">Opening / Previous Balance (Purana Khata)</span>
+                  <strong className="text-amber-950">{formatCurrency(k.opening_balance ?? activeSupplier.opening_balance ?? 0, sym)}</strong>
+                </div>
                 <div className="bg-slate-50 border border-slate-200/70 p-2.5 rounded-xl flex justify-between items-center">
                   <span className="text-slate-600">Gross Invoices</span>
                   <strong className="text-slate-900">{formatCurrency(k.all_time_gross_invoices || 0, sym)}</strong>
@@ -701,8 +745,8 @@ export default function SupplierAccountPage({ company }: Props) {
               <div className="border border-emerald-200 bg-gradient-to-br from-emerald-50/80 via-white to-teal-50/60 rounded-2xl p-4 space-y-2 shadow-xs">
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-emerald-200/70">
                   <div className="font-bold text-emerald-950 flex items-center gap-2">
-                    <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center p-1 shadow-xs">
-                      <img src="/icons/elbow.png" alt="uPVC & PPRC Elbow" className="w-full h-full object-contain" />
+                    <span className="w-6 h-6 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-xs">
+                      <PipeElbowIcon className="w-3.5 h-3.5" />
                     </span>
                     Category 1: uPVC &amp; PPRC
                   </div>
@@ -718,8 +762,8 @@ export default function SupplierAccountPage({ company }: Props) {
               <div className="border border-sky-200 bg-gradient-to-br from-sky-50/80 via-white to-cyan-50/60 rounded-2xl p-4 space-y-2 shadow-xs">
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-sky-200/70">
                   <div className="font-bold text-sky-950 flex items-center gap-2">
-                    <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-sky-500 to-cyan-600 flex items-center justify-center p-1 shadow-xs">
-                      <img src="/icons/water-tank.png" alt="Water Tank" className="w-full h-full object-contain" />
+                    <span className="w-6 h-6 rounded-lg bg-gradient-to-br from-sky-500 to-cyan-600 text-white flex items-center justify-center shadow-xs">
+                      <WaterTankIcon className="w-3.5 h-3.5" />
                     </span>
                     Category 2: Water Tanks
                   </div>
@@ -733,8 +777,8 @@ export default function SupplierAccountPage({ company }: Props) {
               <div className="border border-violet-200 bg-gradient-to-br from-violet-50/80 via-white to-purple-50/60 rounded-2xl p-4 space-y-2 shadow-xs">
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-violet-200/70">
                   <div className="font-bold text-violet-950 flex items-center gap-2">
-                    <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center p-1 shadow-xs">
-                      <img src="/icons/flush-tank.png" alt="Flush Tank & Other Items" className="w-full h-full object-contain" />
+                    <span className="w-6 h-6 rounded-lg bg-gradient-to-br from-violet-500 to-purple-600 text-white flex items-center justify-center shadow-xs">
+                      <FlushTankIcon className="w-3.5 h-3.5" />
                     </span>
                     Category 3: Other Items
                   </div>
@@ -765,6 +809,7 @@ export default function SupplierAccountPage({ company }: Props) {
             <select value={invDeliveryFilter} onChange={(e) => setInvDeliveryFilter(e.target.value)} className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white">
               <option value="All">All Delivery Methods</option>
               <option value="Company Delivered">Company Delivered</option>
+              <option value="Site Delivery">Direct Site Delivery</option>
               <option value="Self Pickup">Self Pickup</option>
             </select>
             <select value={invVerifFilter} onChange={(e) => setInvVerifFilter(e.target.value)} className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white">
@@ -809,9 +854,27 @@ export default function SupplierAccountPage({ company }: Props) {
                     <td className="px-3 py-2.5 text-right">{formatCurrency(inv.water_tanks_amount, sym)}</td>
                     <td className="px-3 py-2.5 text-right">{formatCurrency(inv.other_items_amount, sym)}</td>
                     <td className="px-3 py-2.5 text-center">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                        <Truck className="w-3 h-3" /> {inv.delivery_method}
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                          inv.delivery_method === 'Site Delivery'
+                            ? 'bg-violet-50 text-violet-700 border-violet-200'
+                            : inv.delivery_method === 'Self Pickup'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-sky-50 text-sky-700 border-sky-200'
+                        }`}
+                      >
+                        {inv.delivery_method === 'Site Delivery' ? (
+                          <MapPin className="w-3 h-3" />
+                        ) : (
+                          <Truck className="w-3 h-3" />
+                        )}
+                        {inv.delivery_method === 'Site Delivery' ? 'Site Delivery' : inv.delivery_method}
                       </span>
+                      {inv.delivery_method === 'Site Delivery' && inv.delivery_notes && (
+                        <div className="text-[10px] text-violet-700 mt-0.5 max-w-[140px] truncate mx-auto" title={inv.delivery_notes}>
+                          {inv.delivery_notes}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-2.5 text-center">
                       <span className={`inline-block px-2 py-0.5 rounded-full border text-[11px] font-semibold ${statusBadgeClass(inv.ledger_matched ? 'Matched' : inv.reconciliation_status)}`}>
@@ -1063,6 +1126,26 @@ export default function SupplierAccountPage({ company }: Props) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
+                {Number(ledger.opening_balance || activeSupplier.opening_balance || 0) !== 0 && (
+                  <tr className="bg-amber-50/70">
+                    <td className="px-4 py-2.5 whitespace-nowrap text-amber-900 font-semibold">Opening</td>
+                    <td className="px-4 py-2.5 font-semibold text-amber-950">Previous Balance / Opening Khata (Purana Khata)</td>
+                    <td className="px-4 py-2.5 font-mono text-amber-700">OPENING</td>
+                    <td className="px-4 py-2.5 text-right font-semibold text-amber-950">
+                      {Number(ledger.opening_balance || activeSupplier.opening_balance || 0) > 0
+                        ? formatCurrency(Number(ledger.opening_balance || activeSupplier.opening_balance || 0), sym)
+                        : '-'}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-semibold text-emerald-700">
+                      {Number(ledger.opening_balance || activeSupplier.opening_balance || 0) < 0
+                        ? formatCurrency(Math.abs(Number(ledger.opening_balance || activeSupplier.opening_balance || 0)), sym)
+                        : '-'}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-bold text-[#0b1f3a]">
+                      {formatCurrency(Number(ledger.opening_balance || activeSupplier.opening_balance || 0), sym)}
+                    </td>
+                  </tr>
+                )}
                 {ledger.rows.map((r: any, idx: number) => (
                   <tr key={`${r.sortKey}-${idx}`} className="hover:bg-slate-50">
                     <td className="px-4 py-2.5 whitespace-nowrap">{r.date}</td>
@@ -1371,6 +1454,20 @@ export default function SupplierAccountPage({ company }: Props) {
             setAdjustmentModalOpen(false);
             setMsg('Account adjustment posted to supplier ledger.');
             await refreshSupplierData();
+          }}
+        />
+      )}
+
+      {openingBalanceModalOpen && activeSupplier && (
+        <SupplierOpeningBalanceModal
+          supplier={activeSupplier}
+          currencySymbol={sym}
+          onClose={() => setOpeningBalanceModalOpen(false)}
+          onSaved={async () => {
+            setOpeningBalanceModalOpen(false);
+            setMsg('Previous / Opening Balance (Purana Khata) updated.');
+            await loadSuppliers(activeSupplier.id);
+            await refreshSupplierData(activeSupplier.id);
           }}
         />
       )}
