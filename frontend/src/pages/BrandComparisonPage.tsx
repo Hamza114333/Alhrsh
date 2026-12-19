@@ -150,11 +150,8 @@ export default function BrandComparisonPage({ initialQuotationId, currencySymbol
     return (catalog || []).map((alt: any) => ({
       value: String(alt.brand_product_id),
       label: alt.brand_product_name,
-      sublabel: `${alt.size || '-'}${alt.specification ? ` • ${alt.specification}` : ''} • List: ${formatCurrency(
-        alt.list_price,
-        currencySymbol
-      )}`,
-      badge: alt.brand_sku || undefined,
+      sublabel: `${alt.brand_sku ? `${alt.brand_sku} • ` : ''}${alt.size || '-'}${alt.specification ? ` • ${alt.specification}` : ''}`,
+      badge: `List ${formatCurrency(alt.list_price, currencySymbol)}`,
       searchText: `${alt.brand_product_name} ${alt.brand_sku || ''} ${alt.size || ''} ${alt.specification || ''} ${alt.upc || ''}`,
     }));
   }

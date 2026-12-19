@@ -19,6 +19,7 @@ interface SearchableSelectProps {
   specialOptions?: Array<{ value: string; label: string; sublabel?: string }>;
   className?: string;
   buttonClassName?: string;
+  minPopupWidth?: number;
   maxVisible?: number;
 }
 
@@ -32,6 +33,7 @@ export default function SearchableSelect({
   specialOptions = [],
   className = '',
   buttonClassName = '',
+  minPopupWidth = 480,
   maxVisible = 120,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
@@ -39,7 +41,7 @@ export default function SearchableSelect({
   const [coords, setCoords] = useState<{ top?: number; bottom?: number; left: number; width: number }>({
     top: 0,
     left: 0,
-    width: 280,
+    width: minPopupWidth,
   });
   const rootRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -48,9 +50,10 @@ export default function SearchableSelect({
   function updateCoords() {
     if (!rootRef.current) return;
     const rect = rootRef.current.getBoundingClientRect();
-    const menuWidth = Math.max(rect.width, 280);
+    const maxAllowed = Math.max(260, window.innerWidth - 16);
+    const menuWidth = Math.min(maxAllowed, Math.max(rect.width, minPopupWidth));
     const spaceBelow = window.innerHeight - rect.bottom;
-    const openUp = spaceBelow < 280 && rect.top > spaceBelow;
+    const openUp = spaceBelow < 360 && rect.top > spaceBelow;
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
     setCoords({
       top: openUp ? undefined : rect.bottom + 4,
@@ -96,7 +99,7 @@ export default function SearchableSelect({
       window.removeEventListener('scroll', handleScrollOrResize, true);
       window.removeEventListener('resize', handleScrollOrResize);
     };
-  }, [open]);
+  }, [open, minPopupWidth]);
 
   const selectedOption = useMemo(() => {
     const special = specialOptions.find((o) => o.value === value);
@@ -164,9 +167,9 @@ export default function SearchableSelect({
           }}
           className="bg-white border border-slate-300 rounded-xl shadow-2xl overflow-hidden"
         >
-          <div className="p-2 border-b border-slate-200 bg-slate-50">
+          <div className="p-2.5 border-b border-slate-200 bg-slate-50">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 ref={inputRef}
                 type="text"
@@ -179,26 +182,30 @@ export default function SearchableSelect({
                   }
                 }}
                 placeholder={searchPlaceholder}
-                className="w-full pl-8 pr-7 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-blue-500"
+                className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-blue-500"
               />
               {query && (
                 <button
                   type="button"
                   onClick={() => setQuery('')}
-                  className="absolute right-2 top-2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4" />
                 </button>
               )}
             </div>
+            <div className="mt-1.5 text-[11px] text-slate-500 flex justify-between px-0.5">
+              <span>{filtered.length} matching product(s)</span>
+              <span>Press Enter for top match</span>
+            </div>
           </div>
 
-          <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+          <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
             {emptyOptionLabel !== undefined && (
               <button
                 type="button"
                 onClick={() => choose('')}
-                className={`w-full text-left px-3 py-2 text-xs hover:bg-slate-50 flex items-center justify-between cursor-pointer ${
+                className={`w-full text-left px-3.5 py-2 text-xs hover:bg-slate-50 flex items-center justify-between cursor-pointer ${
                   value === '' ? 'bg-blue-50/70 text-blue-800 font-semibold' : 'text-slate-600'
                 }`}
               >
@@ -212,15 +219,15 @@ export default function SearchableSelect({
                 type="button"
                 key={sp.value}
                 onClick={() => choose(sp.value)}
-                className={`w-full text-left px-3 py-2 text-xs hover:bg-blue-50 flex items-center justify-between cursor-pointer ${
+                className={`w-full text-left px-3.5 py-2.5 text-xs hover:bg-blue-50 flex items-center justify-between cursor-pointer ${
                   value === sp.value ? 'bg-blue-50 text-blue-800 font-semibold' : 'text-blue-700 font-medium'
                 }`}
               >
                 <div>
                   <div>{sp.label}</div>
-                  {sp.sublabel && <div className="text-[10px] text-slate-500">{sp.sublabel}</div>}
+                  {sp.sublabel && <div className="text-[11px] text-slate-500">{sp.sublabel}</div>}
                 </div>
-                {value === sp.value && <Check className="w-3.5 h-3.5 text-blue-700" />}
+                {value === sp.value && <Check className="w-4 h-4 text-blue-700" />}
               </button>
             ))}
 
@@ -231,34 +238,40 @@ export default function SearchableSelect({
                   type="button"
                   key={opt.value}
                   onClick={() => choose(opt.value)}
-                  className={`w-full text-left px-3 py-2 text-xs hover:bg-blue-50/80 flex items-center justify-between gap-2 cursor-pointer ${
-                    active ? 'bg-blue-50 text-navy-900 font-semibold' : 'text-slate-800'
+                  className={`w-full text-left px-3.5 py-2.5 hover:bg-blue-50/80 flex items-start justify-between gap-3 cursor-pointer ${
+                    active ? 'bg-blue-50 text-navy-900' : 'text-slate-800'
                   }`}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="truncate">{opt.label}</div>
-                    {opt.sublabel && <div className="text-[11px] text-slate-500 truncate">{opt.sublabel}</div>}
+                    <div className={`text-xs sm:text-[13px] leading-snug whitespace-normal break-words ${active ? 'font-bold' : 'font-semibold'}`}>
+                      {opt.label}
+                    </div>
+                    {opt.sublabel && (
+                      <div className="text-[11px] text-slate-500 mt-0.5 leading-snug whitespace-normal break-words">
+                        {opt.sublabel}
+                      </div>
+                    )}
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
                     {opt.badge && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">
+                      <span className="text-[11px] px-2 py-0.5 rounded bg-navy-50 text-navy-900 border border-slate-200 font-semibold whitespace-nowrap">
                         {opt.badge}
                       </span>
                     )}
-                    {active && <Check className="w-3.5 h-3.5 text-blue-700" />}
+                    {active && <Check className="w-4 h-4 text-blue-700" />}
                   </div>
                 </button>
               );
             })}
 
             {visible.length === 0 && (
-              <div className="px-3 py-4 text-center text-xs text-slate-400">
+              <div className="px-4 py-6 text-center text-xs text-slate-400">
                 No matching items found for &ldquo;{query}&rdquo;
               </div>
             )}
 
             {filtered.length > maxVisible && (
-              <div className="px-3 py-1.5 text-center text-[10px] text-slate-400 bg-slate-50">
+              <div className="px-3.5 py-2 text-center text-[11px] text-slate-500 bg-slate-50">
                 Showing {maxVisible} of {filtered.length} matches — type more to narrow results
               </div>
             )}
