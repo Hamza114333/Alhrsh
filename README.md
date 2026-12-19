@@ -6,8 +6,9 @@
 
 ```text
 Alhrsh/
-├── frontend/     # React 19 + TypeScript + Vite + Tailwind CSS UI (deployable to Vercel / Netlify)
-├── backend/      # Node.js 22+ + Express REST API + SQLite + MongoDB Sync (deployable to Render / Railway / VPS)
+├── frontend/     # React 19 + TypeScript + Vite + Tailwind CSS UI (deployable to Vercel)
+├── backend/      # Node.js 22+ + Express REST API + SQLite + MongoDB Sync (deployable to Vercel / Node.js)
+├── api/          # Vercel Serverless API entrypoint (unified full-stack Vercel deployment)
 ├── electron/     # Windows desktop (.exe) wrapper
 └── Price Lists/  # Reference Sanitary & Electrical brand PDF price lists
 ```
@@ -35,20 +36,22 @@ Alhrsh/
    npm run dev:client
    ```
 
-## Live Deployment (Separate Frontend & Backend)
+## Live Deployment on Vercel
 
-### 1. Deploy Backend (`backend/`)
-- Host the `backend/` folder on **Render**, **Railway**, or any **Node.js >= 22.13** server (`npm install && npm start`).
-- Set environment variables from `backend/.env.example`:
-  - `ALHRSH_SECRET`: random production JWT secret
-  - `FRONTEND_ORIGIN`: your live frontend URL (e.g. `https://alhrsh.vercel.app`)
-  - `MONGODB_URI` & `MONGODB_DB_NAME`: your MongoDB Atlas connection string
+### Option A: Unified Full-Stack Vercel Deployment (Recommended)
+- Root `vercel.json` builds `frontend/` into `frontend/dist` and deploys `api/index.mjs` (backed by `backend/**`) on the same origin (`/api/*`).
+- Set environment variables in Vercel Project Settings:
+  - `ALHRSH_SECRET`: random production JWT/HMAC secret (32+ chars)
+  - `MONGODB_URI` & `MONGODB_DB_NAME`: your MongoDB Atlas connection string & database name
+  - `GEMINI_API_KEY`: optional Gemini API key for Handwritten Paper Slip AI Scanner
 
-### 2. Deploy Frontend (`frontend/`)
-- Import this GitHub repository into **Vercel** or **Netlify** and set **Root Directory** to `frontend`.
-- Build command: `npm run build` | Output directory: `dist`
-- Set Environment Variable:
-  - `VITE_API_BASE_URL`: your live backend URL (e.g. `https://your-backend.onrender.com`)
+### Option B: Separate Frontend & Backend Projects on Vercel
+1. **Deploy Backend (`backend/`)**:
+   - Import the repo into Vercel with **Root Directory** = `backend` (uses `backend/vercel.json` + `backend/api/index.mjs`).
+   - Set `ALHRSH_SECRET`, `FRONTEND_ORIGIN` (your frontend Vercel URL), `MONGODB_URI`, and `MONGODB_DB_NAME`.
+2. **Deploy Frontend (`frontend/`)**:
+   - Import the repo into Vercel with **Root Directory** = `frontend` (uses `frontend/vercel.json`).
+   - Set `VITE_API_BASE_URL` to your deployed backend Vercel URL.
 
 ## Security Architecture
 - **No `localStorage` / `sessionStorage` storage**: Authentication uses `HttpOnly` session cookies (`SameSite=Lax` locally, `SameSite=None; Secure` over HTTPS), and unsaved drafts/user state stay strictly in the in-memory reactive store (`frontend/src/store/appStore.ts`).

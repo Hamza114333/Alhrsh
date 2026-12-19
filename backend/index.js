@@ -98,7 +98,9 @@ app.get('/api/health', (_req, res) => {
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Health check failed' });
   } finally {
-    res.setHeader('X-API-Handled', '1');
+    if (!res.headersSent) {
+      res.setHeader('X-API-Handled', '1');
+    }
   }
 });
 

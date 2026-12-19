@@ -14,7 +14,7 @@ const __filename = import.meta.url
   : path.resolve(process.cwd(), 'backend', 'db.js');
 const __dirname = path.dirname(__filename);
 
-const isServerlessRuntime = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+const isServerlessRuntime = Boolean(process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
 const effectiveDataRoot = process.env.ALHRSH_DATA_DIR || (isServerlessRuntime ? '/tmp/alhrsh' : null);
 
 export const DATA_DIR = effectiveDataRoot ? path.join(effectiveDataRoot, 'data') : path.join(__dirname, 'data');

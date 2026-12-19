@@ -29,3 +29,6 @@ backend/.env.local
 .DS_Store
 Thumbs.db
 *.log
+.vercel/
+backend/.vercel/
+frontend/.vercel/

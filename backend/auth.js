@@ -18,7 +18,7 @@ function resolveTokenSecret() {
   if (process.env.ALHRSH_SECRET && process.env.ALHRSH_SECRET.trim().length >= 16) {
     return process.env.ALHRSH_SECRET.trim();
   }
-  const isServerlessRuntime = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+  const isServerlessRuntime = Boolean(process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
   const dataDir = process.env.ALHRSH_DATA_DIR
     ? path.join(process.env.ALHRSH_DATA_DIR, 'data')
     : isServerlessRuntime

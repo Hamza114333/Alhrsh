@@ -44,7 +44,7 @@ export const SYNC_TABLES = [
   'audit_logs',
 ];
 
-const SYNC_TABLE_SET = new Set(SYNC_TABLES);
+export const SYNC_TABLE_SET = new Set(SYNC_TABLES);
 const clientCache = new Map();
 let lastSyncedVersion = 0;
 
@@ -79,7 +79,7 @@ export function getMongoConfig() {
 export function validateMongoUri(uri) {
   const trimmed = String(uri || '').trim();
   if (!trimmed || isPlaceholderMongoUri(trimmed)) {
-    return 'MongoDB connection string is required (set MONGODB_URI in .env / Netlify env vars, or paste it below).';
+    return 'MongoDB connection string is required (set MONGODB_URI in .env / Vercel env vars, or paste it below).';
   }
   if (!/^mongodb(\+srv)?:\/\//i.test(trimmed)) {
     return 'Connection string must start with mongodb:// or mongodb+srv:// (from Atlas -> Connect -> Drivers, not the cloud.mongodb.com web URL)';
@@ -355,7 +355,7 @@ export async function bootstrapMongoState() {
 }
 
 export async function refreshFromMongoIfStaleOnServerless() {
-  const isServerless = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+  const isServerless = Boolean(process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
   if (!isServerless) return;
   const cfg = getMongoConfig();
   if (!cfg.has_uri) return;
@@ -399,7 +399,7 @@ export function scheduleMongoAutoSync() {
   const cfg = getMongoConfig();
   if (!cfg.has_uri || (!cfg.auto_sync && !isMongoPrimaryMode())) return;
 
-  const isServerless = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+  const isServerless = Boolean(process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
   if (isServerless) return; // Serverless awaits flushPendingMongoWrites() directly before Lambda returns
 
   if (autoSyncTimer) clearTimeout(autoSyncTimer);
