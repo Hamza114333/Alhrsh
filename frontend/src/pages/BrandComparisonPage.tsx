@@ -8,6 +8,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../api';
+import SearchableSelect from '../components/SearchableSelect';
 import { Brand, PriceList, Quotation } from '../types';
 
 interface Props {
@@ -28,6 +29,12 @@ export default function BrandComparisonPage({ initialQuotationId, currencySymbol
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [replaceModal, setReplaceModal] = useState<{
+    brandId: number;
+    brandName: string;
+    itemKey: string;
+    originalName: string;
+  } | null>(null);
 
   useEffect(() => {
     Promise.all([
@@ -127,6 +134,28 @@ export default function BrandComparisonPage({ initialQuotationId, currencySymbol
     setResolutions((prev) => ({
       ...prev,
       [key]: { action, alternative_brand_product_id: altId },
+    }));
+  }
+
+  function clearResolution(targetBrandId: number, itemKey: string) {
+    const key = `${targetBrandId}:${itemKey}`;
+    setResolutions((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function buildCatalogOptions(catalog: any[]) {
+    return (catalog || []).map((alt: any) => ({
+      value: String(alt.brand_product_id),
+      label: alt.brand_product_name,
+      sublabel: `${alt.size || '-'}${alt.specification ? ` • ${alt.specification}` : ''} • List: ${formatCurrency(
+        alt.list_price,
+        currencySymbol
+      )}`,
+      badge: alt.brand_sku || undefined,
+      searchText: `${alt.brand_product_name} ${alt.brand_sku || ''} ${alt.size || ''} ${alt.specification || ''} ${alt.upc || ''}`,
     }));
   }
 
@@ -365,24 +394,24 @@ export default function BrandComparisonPage({ initialQuotationId, currencySymbol
                               Keep {result.source.brand_name} Product
                             </button>
 
-                            <select
+                            <SearchableSelect
                               value={curRes?.action === 'alternative' ? String(curRes.alternative_brand_product_id || '') : ''}
-                              onChange={(e) => {
-                                if (e.target.value) {
-                                  setMissingResolution(col.brand_id, row.itemKey, 'alternative', Number(e.target.value));
+                              onChange={(val) => {
+                                if (val) {
+                                  setMissingResolution(col.brand_id, row.itemKey, 'alternative', Number(val));
+                                } else {
+                                  clearResolution(col.brand_id, row.itemKey);
                                 }
                               }}
-                              className={`px-2.5 py-1.5 rounded text-xs border bg-white max-w-[240px] ${
+                              options={buildCatalogOptions(catalog)}
+                              placeholder={`Search & select ${col.brand_name} alternative...`}
+                              searchPlaceholder={`Search ${col.brand_name} product name, SKU, size...`}
+                              emptyOptionLabel="-- Clear Alternative --"
+                              className="min-w-[260px] max-w-[340px]"
+                              buttonClassName={`py-1.5 text-xs ${
                                 curRes?.action === 'alternative' ? 'border-blue-600 ring-1 ring-blue-600 font-medium' : 'border-slate-300'
                               }`}
-                            >
-                              <option value="">Select {col.brand_name} Alternative...</option>
-                              {catalog.map((alt: any) => (
-                                <option key={alt.brand_product_id} value={alt.brand_product_id}>
-                                  {alt.brand_product_name} ({alt.size} • List {alt.list_price})
-                                </option>
-                              ))}
-                            </select>
+                            />
 
                             <button
                               type="button"
@@ -459,16 +488,39 @@ export default function BrandComparisonPage({ initialQuotationId, currencySymbol
                         if (!cell || cell.status === 'missing') {
                           return (
                             <td key={col.brand_id} className="px-4 py-3 text-right">
-                              <span className="inline-block text-xs px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
-                                Missing — Resolve Above
-                              </span>
+                              <div className="flex flex-col items-end gap-1">
+                                <span className="inline-block text-xs px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                                  Missing
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReplaceModal({
+                                      brandId: col.brand_id,
+                                      brandName: col.brand_name,
+                                      itemKey: row.itemKey,
+                                      originalName: row.product_name,
+                                    })
+                                  }
+                                  className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                                >
+                                  Search &amp; Choose Product
+                                </button>
+                              </div>
                             </td>
                           );
                         }
                         if (cell.status === 'excluded') {
                           return (
                             <td key={col.brand_id} className="px-4 py-3 text-right text-slate-400 italic text-xs">
-                              Excluded
+                              <div>Excluded</div>
+                              <button
+                                type="button"
+                                onClick={() => clearResolution(col.brand_id, row.itemKey)}
+                                className="text-[11px] not-italic font-semibold text-blue-700 hover:underline cursor-pointer mt-0.5"
+                              >
+                                Restore
+                              </button>
                             </td>
                           );
                         }
@@ -489,9 +541,38 @@ export default function BrandComparisonPage({ initialQuotationId, currencySymbol
                               </span>
                             )}
                             {cell.status === 'alternative' && (
-                              <span className="inline-block mt-0.5 text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">
-                                Alt: {cell.product_name}
-                              </span>
+                              <div className="mt-0.5 flex flex-col items-end gap-0.5">
+                                <span className="inline-block text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">
+                                  Alt: {cell.product_name}
+                                </span>
+                              </div>
+                            )}
+                            {cell.status !== 'shop_item' && (
+                              <div className="mt-1 flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReplaceModal({
+                                      brandId: col.brand_id,
+                                      brandName: col.brand_name,
+                                      itemKey: row.itemKey,
+                                      originalName: row.product_name,
+                                    })
+                                  }
+                                  className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
+                                >
+                                  Replace
+                                </button>
+                                {cell.status === 'alternative' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => clearResolution(col.brand_id, row.itemKey)}
+                                    className="text-[11px] text-slate-400 hover:text-red-600 cursor-pointer"
+                                  >
+                                    Reset
+                                  </button>
+                                )}
+                              </div>
                             )}
                           </td>
                         );
@@ -528,6 +609,70 @@ export default function BrandComparisonPage({ initialQuotationId, currencySymbol
             </div>
           </div>
         </>
+      )}
+
+      {replaceModal && result && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-lg shadow-xl border border-slate-200">
+            <div className="px-5 py-4 bg-navy-900 text-white rounded-t-2xl flex items-center justify-between">
+              <h3 className="font-semibold text-sm">
+                Choose {replaceModal.brandName} Product Replacement
+              </h3>
+              <button
+                type="button"
+                onClick={() => setReplaceModal(null)}
+                className="text-slate-300 hover:text-white text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                Replacing item: <strong className="text-slate-900">{replaceModal.originalName}</strong>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Search &amp; Select {replaceModal.brandName} Product
+                </label>
+                <SearchableSelect
+                  value={
+                    resolutions[`${replaceModal.brandId}:${replaceModal.itemKey}`]?.action === 'alternative'
+                      ? String(resolutions[`${replaceModal.brandId}:${replaceModal.itemKey}`]?.alternative_brand_product_id || '')
+                      : ''
+                  }
+                  onChange={(val) => {
+                    if (val) {
+                      setMissingResolution(replaceModal.brandId, replaceModal.itemKey, 'alternative', Number(val));
+                      setReplaceModal(null);
+                    }
+                  }}
+                  options={buildCatalogOptions(result.target_catalogs?.[replaceModal.brandId] || [])}
+                  placeholder={`Search ${replaceModal.brandName} products...`}
+                  searchPlaceholder={`Type product name, SKU, size in ${replaceModal.brandName}...`}
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearResolution(replaceModal.brandId, replaceModal.itemKey);
+                    setReplaceModal(null);
+                  }}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Reset to Default
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReplaceModal(null)}
+                  className="px-4 py-2 rounded-lg bg-slate-800 text-white text-xs font-semibold hover:bg-slate-900 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

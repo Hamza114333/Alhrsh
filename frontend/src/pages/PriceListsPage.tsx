@@ -13,6 +13,7 @@ import {
   Calendar,
 } from 'lucide-react';
 import { apiFetch, downloadWithAuth, formatCurrency } from '../api';
+import SearchableSelect from '../components/SearchableSelect';
 import { hasPermission } from '../permissions';
 import { Brand, BrandProductLine, PriceList, UniversalProduct, User } from '../types';
 
@@ -970,10 +971,9 @@ export default function PriceListsPage({ user, currencySymbol }: Props) {
                             <td className="px-3 py-2 min-w-[230px]">
                               {r.status !== 'error' && (
                                 <div className="space-y-1">
-                                  <select
+                                  <SearchableSelect
                                     value={r.createNewUpc ? '__CREATE__' : String(r.universal_product_id || '')}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
+                                    onChange={(val) => {
                                       if (val === '__CREATE__') {
                                         updatePreviewRow(idx, {
                                           createNewUpc: true,
@@ -987,16 +987,18 @@ export default function PriceListsPage({ user, currencySymbol }: Props) {
                                         });
                                       }
                                     }}
-                                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs bg-white"
-                                  >
-                                    <option value="">-- Unlinked --</option>
-                                    <option value="__CREATE__">+ Create New UPC...</option>
-                                    {upcs.map((u) => (
-                                      <option key={u.id} value={u.id}>
-                                        {u.upc} — {u.name} ({u.size})
-                                      </option>
-                                    ))}
-                                  </select>
+                                    options={upcs.map((u) => ({
+                                      value: String(u.id),
+                                      label: `${u.upc} — ${u.name}`,
+                                      sublabel: `${u.size || '-'}${u.angle_or_spec ? ` • ${u.angle_or_spec}` : ''}`,
+                                      searchText: `${u.upc} ${u.name} ${u.size || ''} ${u.angle_or_spec || ''}`,
+                                    }))}
+                                    emptyOptionLabel="-- Unlinked --"
+                                    specialOptions={[{ value: '__CREATE__', label: '+ Create New UPC...', sublabel: 'Assign a new universal product code' }]}
+                                    placeholder="Search UPC to link..."
+                                    searchPlaceholder="Search by product name, UPC, or size..."
+                                    buttonClassName="px-2 py-1 text-xs"
+                                  />
                                   {r.createNewUpc && (
                                     <input
                                       type="text"

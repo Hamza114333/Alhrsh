@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Building, Plus, Edit2, Trash2, Package, Search, Link2, Check, Layers } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../api';
+import SearchableSelect from '../components/SearchableSelect';
 import { hasPermission } from '../permissions';
 import { Brand, BrandProduct, BrandProductLine, Category, UniversalProduct, User } from '../types';
 
@@ -721,18 +722,19 @@ export default function BrandsPage({ user, currencySymbol }: Props) {
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Link to Universal Product Code (UPC)</label>
-                <select
+                <SearchableSelect
                   value={prodForm.universal_product_id}
-                  onChange={(e) => setProdForm({ ...prodForm, universal_product_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                >
-                  <option value="">-- Not Linked --</option>
-                  {upcs.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.upc} — {u.name} ({u.size} {u.angle_or_spec})
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setProdForm({ ...prodForm, universal_product_id: val })}
+                  options={upcs.map((u) => ({
+                    value: String(u.id),
+                    label: `${u.upc} — ${u.name}`,
+                    sublabel: `${u.size || '-'}${u.angle_or_spec ? ` • ${u.angle_or_spec}` : ''}`,
+                    searchText: `${u.upc} ${u.name} ${u.size || ''} ${u.angle_or_spec || ''}`,
+                  }))}
+                  emptyOptionLabel="-- Not Linked --"
+                  placeholder="Search & link Universal Product Code..."
+                  searchPlaceholder="Search by product name, UPC, or size..."
+                />
               </div>
 
               <div className="grid grid-cols-3 gap-3">

@@ -193,6 +193,35 @@ router.post('/brand-to-brand', requireAuth, requirePermission('compare_rates'), 
       const resKey = `${brand.id}:${row.itemKey}`;
       const userRes = resolutions[resKey];
 
+      if (userRes?.action === 'alternative' && userRes.alternative_brand_product_id) {
+        const altBP = findBPById.get(userRes.alternative_brand_product_id, brand.id);
+        let altPrice = altBP && pl ? findPrice.get(pl.id, altBP.id) : null;
+        if (altBP && !altPrice) {
+          altPrice = findLatestProductPrice.get(altBP.id);
+        }
+        if (altBP && altPrice) {
+          alternativeCount += 1;
+          const unitNet = calcDiscountedUnitPrice(altPrice.list_price, discInfo.discount_pct);
+          const lineTotal = roundMoney(unitNet * row.quantity);
+          colTotal = roundMoney(colTotal + lineTotal);
+          return {
+            itemKey: row.itemKey,
+            status: 'alternative',
+            brand_product_id: altBP.id,
+            universal_product_id: altBP.universal_product_id,
+            product_name: altBP.brand_product_name,
+            brand_name: brand.name,
+            brand_sku: altBP.brand_sku,
+            unit: altBP.unit || row.unit,
+            list_price: altPrice.list_price,
+            discount_pct: discInfo.discount_pct,
+            discounted_unit_price: unitNet,
+            line_total: lineTotal,
+            diff_vs_base: roundMoney(lineTotal - row.line_total),
+          };
+        }
+      }
+
       // 1. Check strict UPC match in target brand (selected price list first, then the product's own product-line latest price list)
       let equiv = row.universal_product_id ? findEquivBP.get(brand.id, row.universal_product_id) : null;
       let priceRow = equiv && pl ? findPrice.get(pl.id, equiv.id) : null;
@@ -247,33 +276,6 @@ router.post('/brand-to-brand', requireAuth, requirePermission('compare_rates'), 
           line_total: row.line_total,
           diff_vs_base: 0,
         };
-      }
-
-      if (userRes?.action === 'alternative' && userRes.alternative_brand_product_id && pl) {
-        const altBP = findBPById.get(userRes.alternative_brand_product_id, brand.id);
-        const altPrice = altBP ? findPrice.get(pl.id, altBP.id) : null;
-        if (altBP && altPrice) {
-          alternativeCount += 1;
-          const unitNet = calcDiscountedUnitPrice(altPrice.list_price, discInfo.discount_pct);
-          const lineTotal = roundMoney(unitNet * row.quantity);
-          colTotal = roundMoney(colTotal + lineTotal);
-          return {
-            itemKey: row.itemKey,
-            status: 'alternative',
-            missingReason,
-            brand_product_id: altBP.id,
-            universal_product_id: altBP.universal_product_id,
-            product_name: altBP.brand_product_name,
-            brand_name: brand.name,
-            brand_sku: altBP.brand_sku,
-            unit: altBP.unit || row.unit,
-            list_price: altPrice.list_price,
-            discount_pct: discInfo.discount_pct,
-            discounted_unit_price: unitNet,
-            line_total: lineTotal,
-            diff_vs_base: roundMoney(lineTotal - row.line_total),
-          };
-        }
       }
 
       if (userRes?.action === 'exclude') {
