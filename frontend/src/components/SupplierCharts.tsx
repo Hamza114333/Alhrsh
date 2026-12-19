@@ -1,0 +1,552 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Award,
+  BarChart3,
+  CheckCircle2,
+  PackageCheck,
+  PieChart,
+  ShieldCheck,
+  TrendingUp,
+  Truck,
+} from 'lucide-react';
+import { formatCurrency } from '../api';
+
+export interface SupplierSeriesPoint {
+  period: string;
+  gross_purchases: number;
+  net_purchases: number;
+  fixed_discount: number;
+  upvc_pprc_sales: number;
+  water_tanks_sales: number;
+  other_items_sales: number;
+  payments: number;
+  incentives_confirmed: number;
+  incentives_pending: number;
+  invoice_count: number;
+  payment_count: number;
+}
+
+interface DeliveryBreakdown {
+  company_delivered_count: number;
+  company_delivered_amount: number;
+  self_pickup_count: number;
+  self_pickup_amount: number;
+  total_delivery_charges: number;
+}
+
+interface SupplierChartsProps {
+  dash: any;
+  invoices: any[];
+  payments: any[];
+  incentives: any[];
+  currencySymbol?: string;
+}
+
+function compactAmount(val: number): string {
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1)}M`;
+  if (val >= 1_000) return `${(val / 1_000).toFixed(val >= 10_000 ? 0 : 1)}k`;
+  return String(Math.round(val));
+}
+
+function formatPeriodLabel(period: string): string {
+  if (/^\d{4}-\d{2}$/.test(period)) {
+    const dt = new Date(`${period}-01T00:00:00`);
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+    }
+  }
+  return period;
+}
+
+export function SupplierDashboardCharts({
+  dash,
+  invoices,
+  payments,
+  incentives,
+  currencySymbol = 'Rs.',
+}: SupplierChartsProps) {
+  const [granularity, setGranularity] = useState<'monthly' | 'yearly'>('monthly');
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  const k = dash?.kpis || {};
+  const calc = dash?.actualDiscountCalculator || {};
+  const cat = dash?.categoryReports || {};
+  const rec = dash?.reconciliation || {};
+
+  // Fallback client calculation when connected to an older API payload, or use dash.charts directly
+  const { monthlySeries, yearlySeries, deliveryBreakdown } = useMemo(() => {
+    if (dash?.charts?.monthlySeries) {
+      return {
+        monthlySeries: dash.charts.monthlySeries as SupplierSeriesPoint[],
+        yearlySeries: (dash.charts.yearlySeries || []) as SupplierSeriesPoint[],
+        deliveryBreakdown: (dash.charts.deliveryBreakdown || {}) as DeliveryBreakdown,
+      };
+    }
+
+    const mMap = new Map<string, SupplierSeriesPoint>();
+    const yMap = new Map<string, SupplierSeriesPoint>();
+    const ensure = (map: Map<string, SupplierSeriesPoint>, period: string) => {
+      if (!map.has(period)) {
+        map.set(period, {
+          period,
+          gross_purchases: 0,
+          net_purchases: 0,
+          fixed_discount: 0,
+          upvc_pprc_sales: 0,
+          water_tanks_sales: 0,
+          other_items_sales: 0,
+          payments: 0,
+          incentives_confirmed: 0,
+          incentives_pending: 0,
+          invoice_count: 0,
+          payment_count: 0,
+        });
+      }
+      return map.get(period)!;
+    };
+
+    for (const inv of invoices || []) {
+      const dt = String(inv.invoice_date || '');
+      const mKey = dt.length >= 7 ? dt.slice(0, 7) : 'Unknown';
+      const yKey = dt.length >= 4 ? dt.slice(0, 4) : 'Unknown';
+      for (const b of [ensure(mMap, mKey), ensure(yMap, yKey)]) {
+        b.gross_purchases += Number(inv.gross_amount || 0);
+        b.net_purchases += Number(inv.net_amount || 0);
+        b.fixed_discount += Number(inv.fixed_discount_amount || 0);
+        b.upvc_pprc_sales += Number(inv.upvc_pprc_amount || 0);
+        b.water_tanks_sales += Number(inv.water_tanks_amount || 0);
+        b.other_items_sales += Number(inv.other_items_amount || 0);
+        b.invoice_count += 1;
+      }
+    }
+    for (const pay of payments || []) {
+      const dt = String(pay.payment_date || '');
+      const mKey = dt.length >= 7 ? dt.slice(0, 7) : 'Unknown';
+      const yKey = dt.length >= 4 ? dt.slice(0, 4) : 'Unknown';
+      for (const b of [ensure(mMap, mKey), ensure(yMap, yKey)]) {
+        b.payments += Number(pay.amount || 0);
+        b.payment_count += 1;
+      }
+    }
+    for (const inc of incentives || []) {
+      const dt = String(inc.incentive_date || '');
+      const mKey = dt.length >= 7 ? dt.slice(0, 7) : 'Unknown';
+      const yKey = dt.length >= 4 ? dt.slice(0, 4) : 'Unknown';
+      const ok = inc.status === 'Received' || inc.status === 'Adjusted in Account';
+      for (const b of [ensure(mMap, mKey), ensure(yMap, yKey)]) {
+        if (ok) b.incentives_confirmed += Number(inc.amount || 0);
+        else b.incentives_pending += Number(inc.amount || 0);
+      }
+    }
+
+    const compInvs = (invoices || []).filter((i) => i.delivery_method !== 'Self Pickup');
+    const selfInvs = (invoices || []).filter((i) => i.delivery_method === 'Self Pickup');
+
+    return {
+      monthlySeries: Array.from(mMap.values()).sort((a, b) => a.period.localeCompare(b.period)),
+      yearlySeries: Array.from(yMap.values()).sort((a, b) => a.period.localeCompare(b.period)),
+      deliveryBreakdown: {
+        company_delivered_count: compInvs.length,
+        company_delivered_amount: compInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0),
+        self_pickup_count: selfInvs.length,
+        self_pickup_amount: selfInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0),
+        total_delivery_charges: Number(k.total_delivery_charges || 0),
+      },
+    };
+  }, [dash?.charts, invoices, payments, incentives, k.total_delivery_charges]);
+
+  const series = granularity === 'monthly' ? monthlySeries : yearlySeries;
+  const maxSeriesVal = Math.max(
+    ...series.flatMap((d) => [d.gross_purchases, d.net_purchases, d.payments, d.incentives_confirmed]),
+    1
+  );
+
+  // Category Mix Donut segments
+  const upvcVal = Number(cat.upvc_pprc?.gross_sales || 0);
+  const tankVal = Number(cat.water_tanks?.gross_sales || 0);
+  const otherVal = Number(cat.other_items?.gross_sales || 0);
+  const totalMix = upvcVal + tankVal + otherVal;
+  const mixSegments = [
+    { label: 'uPVC & PPRC (Eligible)', value: upvcVal, color: '#10b981', pill: 'bg-emerald-100 text-emerald-800' },
+    { label: 'Water Tanks (Non-Eligible)', value: tankVal, color: '#0ea5e9', pill: 'bg-sky-100 text-sky-800' },
+    { label: 'Other Items (Non-Eligible)', value: otherVal, color: '#8b5cf6', pill: 'bg-violet-100 text-violet-800' },
+  ];
+  const radius = 44;
+  const circumference = 2 * Math.PI * radius;
+  let donutOffset = 0;
+
+  // Settlement & Discount stats
+  const totalObligation = Number(k.all_time_net_invoices || 0) + Number(k.all_time_adjustments_debit || 0);
+  const totalSettled = Number(k.all_time_payments || 0) + Number(k.all_time_adjustments_credit || 0);
+  const settledPct = totalObligation > 0 ? Math.min(100, Math.round((totalSettled / totalObligation) * 1000) / 10) : 0;
+
+  const fixedPct = Number(calc.fixed_discount_pct || 0);
+  const incPct = Number(calc.additional_incentive_pct || 0);
+  const actualPct = Number(calc.actual_discount_pct || 0);
+
+  const invMatchedPct =
+    Number(rec.invoices_total || 0) > 0 ? Math.round((Number(rec.invoices_matched || 0) / Number(rec.invoices_total)) * 100) : 0;
+  const payMatchedPct =
+    Number(rec.payments_total || 0) > 0 ? Math.round((Number(rec.payments_matched || 0) / Number(rec.payments_total)) * 100) : 0;
+  const incMatchedPct =
+    Number(rec.incentives_total || 0) > 0 ? Math.round((Number(rec.incentives_matched || 0) / Number(rec.incentives_total)) * 100) : 0;
+
+  return (
+    <div className="space-y-5">
+      {/* Row 1: Trend Bar Graph + Category Share Donut */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        {/* Monthly / Yearly Purchase vs Payment vs Incentive Bar Chart */}
+        <div className="lg:col-span-2 bg-white border border-blue-200/80 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 mb-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0b1f3a] to-blue-600 text-white flex items-center justify-center shadow-xs shrink-0">
+                <BarChart3 className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-[#0b1f3a]">Purchases, Payments &amp; Incentives Graph</h3>
+                <p className="text-[11px] text-slate-500">Visual comparison across periods (Gross Purchases, Net Invoices, Payments, Incentives)</p>
+              </div>
+            </div>
+            <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setGranularity('monthly')}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                  granularity === 'monthly' ? 'bg-[#0b1f3a] text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Monthly
+              </button>
+              <button
+                type="button"
+                onClick={() => setGranularity('yearly')}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                  granularity === 'yearly' ? 'bg-[#0b1f3a] text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Yearly
+              </button>
+            </div>
+          </div>
+
+          {series.length === 0 ? (
+            <div className="h-56 flex flex-col items-center justify-center text-xs text-slate-400 bg-slate-50/70 rounded-xl border border-dashed border-slate-200">
+              <TrendingUp className="w-6 h-6 text-slate-300 mb-1.5" />
+              No invoice, payment, or incentive transactions in this date range yet.
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-4 text-[11px] mb-3">
+                <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-blue-600 inline-block" /> Gross Purchases
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-indigo-500 inline-block" /> Net Purchases
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" /> Payments Made
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-violet-500 inline-block" /> Incentives Received
+                </span>
+              </div>
+
+              <div className="relative h-56 flex items-end gap-3 sm:gap-5 px-2 pt-6 pb-2 border-b border-slate-200 bg-gradient-to-t from-slate-50/60 to-transparent rounded-t-xl overflow-x-auto">
+                {series.map((pt, idx) => {
+                  const grossH = pt.gross_purchases > 0 ? Math.max(8, Math.round((pt.gross_purchases / maxSeriesVal) * 100)) : 0;
+                  const netH = pt.net_purchases > 0 ? Math.max(8, Math.round((pt.net_purchases / maxSeriesVal) * 100)) : 0;
+                  const payH = pt.payments > 0 ? Math.max(8, Math.round((pt.payments / maxSeriesVal) * 100)) : 0;
+                  const incH =
+                    pt.incentives_confirmed > 0 ? Math.max(8, Math.round((pt.incentives_confirmed / maxSeriesVal) * 100)) : 0;
+
+                  return (
+                    <div
+                      key={pt.period}
+                      onMouseEnter={() => setHoveredIdx(idx)}
+                      onMouseLeave={() => setHoveredIdx(null)}
+                      className="flex-1 min-w-[110px] h-full flex flex-col items-center justify-end relative group"
+                    >
+                      {hoveredIdx === idx && (
+                        <div className="absolute -top-2 z-20 bg-[#0b1f3a] text-white text-[10px] rounded-xl px-2.5 py-2 shadow-lg whitespace-nowrap pointer-events-none">
+                          <div className="font-bold text-blue-200 mb-0.5">{formatPeriodLabel(pt.period)}</div>
+                          <div>Gross: {formatCurrency(pt.gross_purchases, currencySymbol)}</div>
+                          <div>Net: {formatCurrency(pt.net_purchases, currencySymbol)}</div>
+                          <div>Paid: {formatCurrency(pt.payments, currencySymbol)}</div>
+                          <div>Incentive: {formatCurrency(pt.incentives_confirmed, currencySymbol)}</div>
+                        </div>
+                      )}
+
+                      <div className="w-full h-40 flex items-end justify-center gap-1.5 px-1">
+                        <div className="flex flex-col items-center justify-end h-full flex-1 max-w-[22px]">
+                          {pt.gross_purchases > 0 && (
+                            <span className="text-[9px] font-bold text-blue-700 mb-0.5">{compactAmount(pt.gross_purchases)}</span>
+                          )}
+                          <div
+                            style={{ height: `${grossH}%` }}
+                            className="w-full rounded-t-md bg-gradient-to-t from-blue-600 to-sky-400 transition-all duration-300 shadow-xs"
+                          />
+                        </div>
+                        <div className="flex flex-col items-center justify-end h-full flex-1 max-w-[22px]">
+                          {pt.net_purchases > 0 && (
+                            <span className="text-[9px] font-bold text-indigo-700 mb-0.5">{compactAmount(pt.net_purchases)}</span>
+                          )}
+                          <div
+                            style={{ height: `${netH}%` }}
+                            className="w-full rounded-t-md bg-gradient-to-t from-indigo-600 to-indigo-400 transition-all duration-300 shadow-xs"
+                          />
+                        </div>
+                        <div className="flex flex-col items-center justify-end h-full flex-1 max-w-[22px]">
+                          {pt.payments > 0 && (
+                            <span className="text-[9px] font-bold text-emerald-700 mb-0.5">{compactAmount(pt.payments)}</span>
+                          )}
+                          <div
+                            style={{ height: `${payH}%` }}
+                            className="w-full rounded-t-md bg-gradient-to-t from-emerald-600 to-teal-400 transition-all duration-300 shadow-xs"
+                          />
+                        </div>
+                        <div className="flex flex-col items-center justify-end h-full flex-1 max-w-[22px]">
+                          {pt.incentives_confirmed > 0 && (
+                            <span className="text-[9px] font-bold text-violet-700 mb-0.5">
+                              {compactAmount(pt.incentives_confirmed)}
+                            </span>
+                          )}
+                          <div
+                            style={{ height: `${incH}%` }}
+                            className="w-full rounded-t-md bg-gradient-to-t from-violet-600 to-purple-400 transition-all duration-300 shadow-xs"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex gap-3 sm:gap-5 px-2 pt-2 overflow-x-auto">
+                {series.map((pt) => (
+                  <div key={pt.period} className="flex-1 min-w-[110px] text-center">
+                    <div className="text-xs font-bold text-slate-800">{formatPeriodLabel(pt.period)}</div>
+                    <div className="text-[10px] text-slate-500">
+                      {pt.invoice_count} Inv • {pt.payment_count} Pay
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Category Sales Mix Donut Chart */}
+        <div className="bg-white border border-emerald-200/80 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+          <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3 mb-3">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-xs shrink-0">
+              <PieChart className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="font-bold text-sm text-[#0b1f3a]">Category Mix &amp; Share</h3>
+              <p className="text-[11px] text-slate-500">Eligible vs Non-Eligible Sales Split</p>
+            </div>
+          </div>
+
+          <div className="flex flex-col items-center my-1">
+            <div className="relative w-36 h-36">
+              <svg viewBox="0 0 110 110" className="w-full h-full -rotate-90">
+                <circle cx="55" cy="55" r={radius} fill="none" stroke="#e2e8f0" strokeWidth="14" />
+                {totalMix > 0 &&
+                  mixSegments.map((seg) => {
+                    if (seg.value <= 0) return null;
+                    const len = (seg.value / totalMix) * circumference;
+                    const el = (
+                      <circle
+                        key={seg.label}
+                        cx="55"
+                        cy="55"
+                        r={radius}
+                        fill="none"
+                        stroke={seg.color}
+                        strokeWidth="14"
+                        strokeDasharray={`${len} ${circumference - len}`}
+                        strokeDashoffset={-donutOffset}
+                      />
+                    );
+                    donutOffset += len;
+                    return el;
+                  })}
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
+                <span className="text-[10px] uppercase font-bold text-slate-400">All Sales</span>
+                <span className="text-base font-extrabold text-[#0b1f3a]">{compactAmount(totalMix)}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 mt-3">
+            {mixSegments.map((seg) => {
+              const pct = totalMix > 0 ? Math.round((seg.value / totalMix) * 1000) / 10 : 0;
+              return (
+                <div key={seg.label} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                      <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: seg.color }} />
+                      {seg.label}
+                    </span>
+                    <span className="font-bold text-slate-900">
+                      {pct}% <span className="text-slate-400 font-normal">({compactAmount(seg.value)})</span>
+                    </span>
+                  </div>
+                  <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{ width: `${pct}%`, backgroundColor: seg.color }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Row 2: Visual Stats & Progress Bars */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* Discount Composition + Delivery Stats */}
+        <div className="bg-white border border-violet-200/80 rounded-2xl p-5 shadow-sm space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 text-white flex items-center justify-center shadow-xs">
+                <Award className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-[#0b1f3a]">Discount Composition &amp; Delivery Stats</h3>
+                <p className="text-[11px] text-slate-500">Fixed Company Rate + Incentive Gain &amp; Dispatch Split</p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-xl bg-violet-50 border border-violet-200 text-violet-800 text-xs font-extrabold">
+              {actualPct}% Total
+            </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex justify-between text-xs font-semibold">
+              <span className="text-slate-700">Effective Discount Breakdown (uPVC &amp; PPRC)</span>
+              <span className="text-emerald-700">
+                {fixedPct}% Fixed + {incPct}% Incentive
+              </span>
+            </div>
+            <div className="h-4 w-full bg-slate-100 rounded-full overflow-hidden flex border border-slate-200/80">
+              <div
+                style={{ width: `${Math.min(100, fixedPct)}%` }}
+                className="h-full bg-gradient-to-r from-blue-600 to-indigo-500"
+                title={`Fixed Discount: ${fixedPct}%`}
+              />
+              <div
+                style={{ width: `${Math.min(Math.max(0, 100 - fixedPct), incPct)}%` }}
+                className="h-full bg-gradient-to-r from-emerald-500 to-teal-400"
+                title={`Additional Incentive: ${incPct}%`}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div className="rounded-xl p-3 bg-gradient-to-br from-sky-50 to-white border border-sky-200 flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-sky-500 text-white flex items-center justify-center shrink-0">
+                <Truck className="w-4 h-4" />
+              </div>
+              <div className="text-xs">
+                <div className="font-bold text-sky-950">Company Delivered</div>
+                <div className="text-sky-700 font-semibold">
+                  {deliveryBreakdown.company_delivered_count || 0} Inv •{' '}
+                  {formatCurrency(deliveryBreakdown.company_delivered_amount || 0, currencySymbol)}
+                </div>
+              </div>
+            </div>
+            <div className="rounded-xl p-3 bg-gradient-to-br from-amber-50 to-white border border-amber-200 flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                <PackageCheck className="w-4 h-4" />
+              </div>
+              <div className="text-xs">
+                <div className="font-bold text-amber-950">Self Pickup</div>
+                <div className="text-amber-800 font-semibold">
+                  {deliveryBreakdown.self_pickup_count || 0} Inv •{' '}
+                  {formatCurrency(deliveryBreakdown.self_pickup_amount || 0, currencySymbol)}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Settlement Ratio & Ledger Verification Stats */}
+        <div className="bg-white border border-teal-200/80 rounded-2xl p-5 shadow-sm space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white flex items-center justify-center shadow-xs">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-[#0b1f3a]">Settlement &amp; Verification Health</h3>
+                <p className="text-[11px] text-slate-500">Payable Settlement Progress &amp; Official Ledger Match Rate</p>
+              </div>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded-xl text-xs font-extrabold border ${
+                rec.overall_status === 'Matched'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : rec.overall_status === 'Disputed'
+                    ? 'bg-red-50 text-red-700 border-red-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              {rec.overall_status || 'Pending'}
+            </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex justify-between text-xs font-semibold">
+              <span className="text-slate-700">Payable Settlement Progress (All-Time)</span>
+              <span className="text-emerald-700">{settledPct}% Settled</span>
+            </div>
+            <div className="h-3.5 w-full bg-amber-100 rounded-full overflow-hidden border border-amber-200/70">
+              <div
+                style={{ width: `${settledPct}%` }}
+                className="h-full bg-gradient-to-r from-emerald-500 to-teal-500 rounded-full transition-all duration-300"
+              />
+            </div>
+            <div className="flex justify-between text-[11px] text-slate-500">
+              <span>Settled: {formatCurrency(totalSettled, currencySymbol)}</span>
+              <span>Remaining: {formatCurrency(k.remaining_outstanding_balance || 0, currencySymbol)}</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5 text-xs pt-1">
+            <div className="rounded-xl p-2.5 bg-blue-50/70 border border-blue-200/80 text-center">
+              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-900">
+                <CheckCircle2 className="w-3.5 h-3.5 text-blue-600" /> Invoices
+              </div>
+              <div className="text-base font-extrabold text-[#0b1f3a] mt-0.5">{invMatchedPct}%</div>
+              <div className="text-[10px] text-blue-700">
+                {rec.invoices_matched || 0}/{rec.invoices_total || 0} Matched
+              </div>
+            </div>
+            <div className="rounded-xl p-2.5 bg-emerald-50/70 border border-emerald-200/80 text-center">
+              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-900">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Payments
+              </div>
+              <div className="text-base font-extrabold text-emerald-950 mt-0.5">{payMatchedPct}%</div>
+              <div className="text-[10px] text-emerald-700">
+                {rec.payments_matched || 0}/{rec.payments_total || 0} Deducted
+              </div>
+            </div>
+            <div className="rounded-xl p-2.5 bg-violet-50/70 border border-violet-200/80 text-center">
+              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-violet-900">
+                <CheckCircle2 className="w-3.5 h-3.5 text-violet-600" /> Incentives
+              </div>
+              <div className="text-base font-extrabold text-violet-950 mt-0.5">{incMatchedPct}%</div>
+              <div className="text-[10px] text-violet-700">
+                {rec.incentives_matched || 0}/{rec.incentives_total || 0} Verified
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -257,6 +257,76 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
     overallReconciliationStatus = 'Matched';
   }
 
+  // Monthly & Yearly time-series charts (respecting active date filter)
+  const monthlyMap = new Map();
+  const yearlyMap = new Map();
+  const ensurePeriod = (map, key) => {
+    if (!map.has(key)) {
+      map.set(key, {
+        period: key,
+        gross_purchases: 0,
+        net_purchases: 0,
+        fixed_discount: 0,
+        upvc_pprc_sales: 0,
+        water_tanks_sales: 0,
+        other_items_sales: 0,
+        payments: 0,
+        incentives_confirmed: 0,
+        incentives_pending: 0,
+        invoice_count: 0,
+        payment_count: 0,
+      });
+    }
+    return map.get(key);
+  };
+
+  for (const inv of invoices) {
+    const dt = String(inv.invoice_date || '');
+    const mKey = dt.length >= 7 ? dt.slice(0, 7) : 'Unknown';
+    const yKey = dt.length >= 4 ? dt.slice(0, 4) : 'Unknown';
+    for (const bucket of [ensurePeriod(monthlyMap, mKey), ensurePeriod(yearlyMap, yKey)]) {
+      bucket.gross_purchases = roundMoney(bucket.gross_purchases + Number(inv.gross_amount || 0));
+      bucket.net_purchases = roundMoney(bucket.net_purchases + Number(inv.net_amount || 0));
+      bucket.fixed_discount = roundMoney(bucket.fixed_discount + Number(inv.fixed_discount_amount || 0));
+      bucket.upvc_pprc_sales = roundMoney(bucket.upvc_pprc_sales + Number(inv.upvc_pprc_amount || 0));
+      bucket.water_tanks_sales = roundMoney(bucket.water_tanks_sales + Number(inv.water_tanks_amount || 0));
+      bucket.other_items_sales = roundMoney(bucket.other_items_sales + Number(inv.other_items_amount || 0));
+      bucket.invoice_count += 1;
+    }
+  }
+  for (const pay of payments) {
+    const dt = String(pay.payment_date || '');
+    const mKey = dt.length >= 7 ? dt.slice(0, 7) : 'Unknown';
+    const yKey = dt.length >= 4 ? dt.slice(0, 4) : 'Unknown';
+    for (const bucket of [ensurePeriod(monthlyMap, mKey), ensurePeriod(yearlyMap, yKey)]) {
+      bucket.payments = roundMoney(bucket.payments + Number(pay.amount || 0));
+      bucket.payment_count += 1;
+    }
+  }
+  for (const inc of incentives) {
+    const dt = String(inc.incentive_date || '');
+    const mKey = dt.length >= 7 ? dt.slice(0, 7) : 'Unknown';
+    const yKey = dt.length >= 4 ? dt.slice(0, 4) : 'Unknown';
+    const confirmed = inc.status === 'Received' || inc.status === 'Adjusted in Account';
+    for (const bucket of [ensurePeriod(monthlyMap, mKey), ensurePeriod(yearlyMap, yKey)]) {
+      if (confirmed) bucket.incentives_confirmed = roundMoney(bucket.incentives_confirmed + Number(inc.amount || 0));
+      else bucket.incentives_pending = roundMoney(bucket.incentives_pending + Number(inc.amount || 0));
+    }
+  }
+
+  const monthlySeries = Array.from(monthlyMap.values()).sort((a, b) => a.period.localeCompare(b.period));
+  const yearlySeries = Array.from(yearlyMap.values()).sort((a, b) => a.period.localeCompare(b.period));
+
+  const companyDeliveredInvs = invoices.filter((i) => i.delivery_method !== 'Self Pickup');
+  const selfPickupInvs = invoices.filter((i) => i.delivery_method === 'Self Pickup');
+  const deliveryBreakdown = {
+    company_delivered_count: companyDeliveredInvs.length,
+    company_delivered_amount: roundMoney(companyDeliveredInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0)),
+    self_pickup_count: selfPickupInvs.length,
+    self_pickup_amount: roundMoney(selfPickupInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0)),
+    total_delivery_charges: totalDeliveryCharges,
+  };
+
   return {
     kpis: {
       total_upvc_pprc_sales: totalUpvcPprcSales,
@@ -346,6 +416,11 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
       all_payments: allPayments.length,
       all_incentives: allIncentives.length,
       all_adjustments: allAdjustments.length,
+    },
+    charts: {
+      monthlySeries,
+      yearlySeries,
+      deliveryBreakdown,
     },
   };
 }

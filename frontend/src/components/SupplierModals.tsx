@@ -659,6 +659,18 @@ export function SupplierPaymentModal({
   );
 }
 
+function derivePeriodLabel(periodType: 'Month' | 'Quarter' | 'Year', dateStr: string) {
+  const dt = dateStr ? new Date(`${dateStr}T00:00:00`) : new Date();
+  if (Number.isNaN(dt.getTime())) return periodType;
+  const year = dt.getFullYear();
+  if (periodType === 'Year') return String(year);
+  if (periodType === 'Quarter') {
+    const q = Math.floor(dt.getMonth() / 3) + 1;
+    return `Q${q} ${year}`;
+  }
+  return dt.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+}
+
 export function SupplierIncentiveModal({
   supplier,
   invoices,
@@ -676,7 +688,6 @@ export function SupplierIncentiveModal({
 }) {
   const [incentiveDate, setIncentiveDate] = useState(initial?.incentive_date || new Date().toISOString().slice(0, 10));
   const [periodType, setPeriodType] = useState<'Month' | 'Quarter' | 'Year'>(initial?.period_type || 'Month');
-  const [periodLabel, setPeriodLabel] = useState(initial?.period_label || '');
   const [periodStart, setPeriodStart] = useState(initial?.period_start || '');
   const [periodEnd, setPeriodEnd] = useState(initial?.period_end || '');
   const [linkedInvoiceId, setLinkedInvoiceId] = useState(initial?.linked_invoice_id ? String(initial.linked_invoice_id) : '');
@@ -711,7 +722,7 @@ export function SupplierIncentiveModal({
       const payload = {
         incentive_date: incentiveDate,
         period_type: periodType,
-        period_label: periodLabel || periodType,
+        period_label: derivePeriodLabel(periodType, incentiveDate),
         period_start: periodStart,
         period_end: periodEnd,
         linked_invoice_id: linkedInvoiceId ? Number(linkedInvoiceId) : null,
@@ -755,19 +766,13 @@ export function SupplierIncentiveModal({
               <input type="number" required min="1" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold" />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Incentive Period</label>
-              <select value={periodType} onChange={(e) => setPeriodType(e.target.value as any)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
-                <option value="Month">Monthly</option>
-                <option value="Quarter">Quarterly</option>
-                <option value="Year">Annual</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Period Name *</label>
-              <input type="text" required value={periodLabel} onChange={(e) => setPeriodLabel(e.target.value)} placeholder="e.g., Q4 2026 / Dec 2026" className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
-            </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Incentive Period</label>
+            <select value={periodType} onChange={(e) => setPeriodType(e.target.value as any)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
+              <option value="Month">Monthly</option>
+              <option value="Quarter">Quarterly</option>
+              <option value="Year">Annual</option>
+            </select>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>

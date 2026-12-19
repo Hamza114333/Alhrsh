@@ -6,19 +6,28 @@ import {
   Building2,
   Calculator,
   CheckCircle2,
+  Clock,
   CreditCard,
   Download,
+  Droplets,
   Edit2,
   FileSpreadsheet,
   FileText,
   Layers,
+  Package,
   Percent,
   Plus,
+  Receipt,
   RefreshCw,
   Scale,
   Settings2,
+  ShieldCheck,
+  Sparkles,
   Trash2,
+  TrendingUp,
   Truck,
+  Wallet,
+  Wrench,
 } from 'lucide-react';
 import { apiFetch, downloadWithAuth, formatCurrency } from '../api';
 import { exportReportPdf } from '../pdfExport';
@@ -29,6 +38,7 @@ import {
   SupplierInvoiceModal,
   SupplierPaymentModal,
 } from '../components/SupplierModals';
+import { SupplierDashboardCharts } from '../components/SupplierCharts';
 import {
   CompanySettings,
   SupplierAccount,
@@ -426,187 +436,317 @@ export default function SupplierAccountPage({ company }: Props) {
 
       {/* ==================== TAB 1: DASHBOARD OVERVIEW ==================== */}
       {tab === 'dashboard' && activeSupplier && (
-        <div className="space-y-5">
-          {/* Sales Overview (5 Cards) */}
+        <div className="space-y-6">
+          {/* Sales Overview (5 Colorful Cards) */}
           <div>
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2.5">Sales Overview ({dash?.filter?.label || 'All Time'})</h3>
+            <div className="flex items-center gap-2 mb-3">
+              <span className="p-1.5 rounded-lg bg-blue-100 text-blue-700">
+                <BarChart3 className="w-3.5 h-3.5" />
+              </span>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                Sales Overview ({dash?.filter?.label || 'All Time'})
+              </h3>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4">
-                <div className="text-xs text-emerald-800 font-medium">Total uPVC &amp; PPRC Sales</div>
-                <div className="text-xl font-bold text-emerald-950 mt-1">{formatCurrency(k.total_upvc_pprc_sales || 0, sym)}</div>
-                <div className="text-[11px] text-emerald-700 mt-0.5">Incentive-Eligible Category</div>
+              <div className="relative overflow-hidden bg-gradient-to-br from-emerald-50 via-white to-teal-50 border border-emerald-200 rounded-2xl p-4 shadow-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs text-emerald-800 font-semibold">Total uPVC &amp; PPRC Sales</div>
+                    <div className="text-xl font-extrabold text-emerald-950 mt-1.5">{formatCurrency(k.total_upvc_pprc_sales || 0, sym)}</div>
+                  </div>
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <Wrench className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="mt-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                  <Sparkles className="w-3 h-3" /> Incentive-Eligible Category
+                </div>
               </div>
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <div className="text-xs text-slate-500">Total Water Tanks Sales</div>
-                <div className="text-xl font-bold text-slate-900 mt-1">{formatCurrency(k.total_water_tanks_sales || 0, sym)}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">Tracked separately (Non-Eligible)</div>
+
+              <div className="relative overflow-hidden bg-gradient-to-br from-sky-50 via-white to-cyan-50 border border-sky-200 rounded-2xl p-4 shadow-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs text-sky-900 font-semibold">Total Water Tanks Sales</div>
+                    <div className="text-xl font-extrabold text-sky-950 mt-1.5">{formatCurrency(k.total_water_tanks_sales || 0, sym)}</div>
+                  </div>
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <Droplets className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="text-[11px] text-sky-700 mt-2 font-medium">Tracked separately (Non-Eligible)</div>
               </div>
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <div className="text-xs text-slate-500">Total Other Items Sales</div>
-                <div className="text-xl font-bold text-slate-900 mt-1">{formatCurrency(k.total_other_items_sales || 0, sym)}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">Flush Tanks, Manhole, Garden Pipe</div>
+
+              <div className="relative overflow-hidden bg-gradient-to-br from-violet-50 via-white to-purple-50 border border-violet-200 rounded-2xl p-4 shadow-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs text-violet-900 font-semibold">Total Other Items Sales</div>
+                    <div className="text-xl font-extrabold text-violet-950 mt-1.5">{formatCurrency(k.total_other_items_sales || 0, sym)}</div>
+                  </div>
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <Package className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="text-[11px] text-violet-700 mt-2 font-medium">Flush Tanks, Manhole, Garden Pipe</div>
               </div>
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <div className="text-xs text-slate-500">Total Purchase / Invoice Value</div>
-                <div className="text-xl font-bold text-navy-900 mt-1">{formatCurrency(k.total_purchase_invoice_value || 0, sym)}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">{k.invoice_count || 0} Invoice(s) • Net {formatCurrency(k.total_net_invoices || 0, sym)}</div>
+
+              <div className="relative overflow-hidden bg-gradient-to-br from-blue-50 via-white to-indigo-50 border border-blue-200 rounded-2xl p-4 shadow-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs text-blue-900 font-semibold">Total Purchase / Invoice Value</div>
+                    <div className="text-xl font-extrabold text-[#0b1f3a] mt-1.5">{formatCurrency(k.total_purchase_invoice_value || 0, sym)}</div>
+                  </div>
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <Receipt className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="text-[11px] text-blue-700 mt-2 font-medium">
+                  {k.invoice_count || 0} Invoice(s) • Net {formatCurrency(k.total_net_invoices || 0, sym)}
+                </div>
               </div>
-              <div className="bg-navy-900 text-white rounded-xl p-4">
-                <div className="text-xs text-blue-200">Total Sales (All Categories)</div>
-                <div className="text-xl font-bold mt-1">{formatCurrency(k.total_sales_all_categories || 0, sym)}</div>
-                <div className="text-[11px] text-blue-300 mt-0.5">Verified Invoices: {k.verified_invoice_count || 0}/{k.invoice_count || 0}</div>
+
+              <div className="relative overflow-hidden bg-gradient-to-br from-[#0b1f3a] via-[#13325c] to-[#1d4ed8] text-white rounded-2xl p-4 shadow-md">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs text-blue-100 font-semibold">Total Sales (All Categories)</div>
+                    <div className="text-xl font-extrabold mt-1.5">{formatCurrency(k.total_sales_all_categories || 0, sym)}</div>
+                  </div>
+                  <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 text-cyan-200 flex items-center justify-center shrink-0">
+                    <TrendingUp className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="mt-2 inline-flex items-center gap-1 text-[11px] text-blue-100 font-medium">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
+                  Verified Invoices: {k.verified_invoice_count || 0}/{k.invoice_count || 0}
+                </div>
               </div>
             </div>
           </div>
 
-          {/* Financial Overview (5 Cards) */}
+          {/* Financial Overview (4 Colorful Cards) */}
           <div>
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2.5">Financial Overview</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <div className="text-xs text-slate-500">Total Fixed Discount Received</div>
-                <div className="text-xl font-bold text-blue-700 mt-1">{formatCurrency(k.total_fixed_discount_received || 0, sym)}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">uPVC/PPRC Rate: {k.fixed_discount_pct_on_eligible || 0}%</div>
-              </div>
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <div className="text-xs text-slate-500">Total Incentive Received</div>
-                <div className="text-xl font-bold text-emerald-700 mt-1">{formatCurrency(k.total_incentive_received || 0, sym)}</div>
-                <div className="text-[11px] text-amber-700 mt-0.5">Pending: {formatCurrency(k.total_incentive_pending || 0, sym)}</div>
-              </div>
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <div className="text-xs text-slate-500">Total Payments Made</div>
-                <div className="text-xl font-bold text-slate-900 mt-1">{formatCurrency(k.total_payments_made || 0, sym)}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">Verified: {formatCurrency(k.total_verified_payments || 0, sym)}</div>
-              </div>
-              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
-                <div className="text-xs text-amber-900 font-medium">Remaining Outstanding Balance</div>
-                <div className="text-xl font-bold text-amber-950 mt-1">{formatCurrency(k.remaining_outstanding_balance || 0, sym)}</div>
-                <div className="text-[11px] text-amber-800 mt-0.5">All-time Payable Ledger</div>
-              </div>
-              <div className="bg-gradient-to-br from-navy-900 to-blue-800 text-white rounded-xl p-4">
-                <div className="text-xs text-blue-200 flex items-center gap-1">
-                  <Percent className="w-3.5 h-3.5" /> Actual Discount Percentage
+            <div className="flex items-center gap-2 mb-3">
+              <span className="p-1.5 rounded-lg bg-emerald-100 text-emerald-700">
+                <Wallet className="w-3.5 h-3.5" />
+              </span>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">Financial Overview</h3>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div className="relative overflow-hidden bg-gradient-to-br from-teal-50 via-white to-emerald-50 border border-teal-200 rounded-2xl p-4 shadow-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs text-teal-900 font-semibold">Total Incentive Received</div>
+                    <div className="text-xl font-extrabold text-emerald-700 mt-1.5">{formatCurrency(k.total_incentive_received || 0, sym)}</div>
+                  </div>
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <Award className="w-4 h-4" />
+                  </div>
                 </div>
-                <div className="text-2xl font-bold mt-1">{calc.actual_discount_pct || 0}%</div>
-                <div className="text-[11px] text-blue-200 mt-0.5">
+                <div className="text-[11px] text-amber-700 mt-2 font-semibold">
+                  Pending: {formatCurrency(k.total_incentive_pending || 0, sym)}
+                </div>
+              </div>
+
+              <div className="relative overflow-hidden bg-gradient-to-br from-indigo-50 via-white to-blue-50 border border-indigo-200 rounded-2xl p-4 shadow-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs text-indigo-900 font-semibold">Total Payments Made</div>
+                    <div className="text-xl font-extrabold text-indigo-950 mt-1.5">{formatCurrency(k.total_payments_made || 0, sym)}</div>
+                  </div>
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-blue-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <Wallet className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="text-[11px] text-indigo-700 mt-2 font-medium">
+                  Verified: {formatCurrency(k.total_verified_payments || 0, sym)}
+                </div>
+              </div>
+
+              <div className="relative overflow-hidden bg-gradient-to-br from-amber-50 via-orange-50/50 to-yellow-50 border border-amber-300 rounded-2xl p-4 shadow-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs text-amber-900 font-semibold">Remaining Outstanding Balance</div>
+                    <div className="text-xl font-extrabold text-amber-950 mt-1.5">{formatCurrency(k.remaining_outstanding_balance || 0, sym)}</div>
+                  </div>
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <Clock className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="text-[11px] text-amber-800 mt-2 font-medium">All-time Payable Ledger</div>
+              </div>
+
+              <div className="relative overflow-hidden bg-gradient-to-br from-[#0b1f3a] via-[#153e75] to-[#2563eb] text-white rounded-2xl p-4 shadow-md">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs text-cyan-100 font-semibold flex items-center gap-1">
+                      Actual Discount Percentage
+                    </div>
+                    <div className="text-2xl font-extrabold mt-1.5">{calc.actual_discount_pct || 0}%</div>
+                  </div>
+                  <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 text-cyan-200 flex items-center justify-center shrink-0">
+                    <Percent className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="text-[11px] text-blue-100 mt-2 font-medium">
                   Fixed {calc.fixed_discount_pct || 0}% + Incentive {calc.additional_incentive_pct || 0}%
                 </div>
               </div>
             </div>
           </div>
 
+          {/* Interactive Stats & Visual Graphs */}
+          <SupplierDashboardCharts
+            dash={dash}
+            invoices={invoices}
+            payments={payments}
+            incentives={incentives}
+            currencySymbol={sym}
+          />
+
           {/* Section 6: Actual Discount Calculator */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5 shadow-xs">
+            <div className="bg-white border border-blue-200/80 rounded-2xl p-5 space-y-3.5 shadow-sm">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div>
-                  <h3 className="font-bold text-sm text-navy-900 flex items-center gap-2">
-                    <Calculator className="w-4 h-4 text-blue-600" /> Actual Discount Received Calculator
-                  </h3>
-                  <p className="text-[11px] text-slate-500">Calculated strictly on Incentive-Eligible uPVC &amp; PPRC Sales (excludes Pending incentives)</p>
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-xs shrink-0">
+                    <Calculator className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-sm text-[#0b1f3a]">Actual Discount Received Calculator</h3>
+                    <p className="text-[11px] text-slate-500">Calculated strictly on Incentive-Eligible uPVC &amp; PPRC Sales</p>
+                  </div>
                 </div>
-                <span className="text-lg font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-xl">
+                <span className="text-lg font-extrabold text-white bg-gradient-to-r from-emerald-500 to-teal-600 px-3.5 py-1 rounded-xl shadow-xs">
                   {calc.actual_discount_pct || 0}%
                 </span>
               </div>
 
               <div className="space-y-2 text-xs">
-                <div className="flex justify-between py-1.5 border-b border-slate-100">
-                  <span className="text-slate-600">Eligible uPVC / PPRC Invoice Sales:</span>
+                <div className="flex justify-between items-center py-2 px-3 rounded-lg bg-slate-50 border border-slate-100">
+                  <span className="text-slate-700 font-medium">Eligible uPVC / PPRC Invoice Sales:</span>
                   <span className="font-bold text-slate-900">{formatCurrency(calc.eligible_upvc_pprc_sales || 0, sym)}</span>
                 </div>
-                <div className="flex justify-between py-1.5 border-b border-slate-100">
-                  <span className="text-slate-600">Fixed Discount on Eligible Sales ({calc.fixed_discount_pct || 0}%):</span>
-                  <span className="font-semibold text-blue-700">{formatCurrency(calc.fixed_discount_amount || 0, sym)}</span>
+                <div className="flex justify-between items-center py-2 px-3 rounded-lg bg-blue-50/70 border border-blue-100">
+                  <span className="text-blue-900 font-medium">Fixed Discount on Eligible Sales ({calc.fixed_discount_pct || 0}%):</span>
+                  <span className="font-bold text-blue-700">{formatCurrency(calc.fixed_discount_amount || 0, sym)}</span>
                 </div>
-                <div className="flex justify-between py-1.5 border-b border-slate-100">
-                  <span className="text-slate-600">Additional Confirmed Incentives Received ({calc.additional_incentive_pct || 0}%):</span>
-                  <span className="font-semibold text-emerald-700">{formatCurrency(calc.additional_incentives_received || 0, sym)}</span>
+                <div className="flex justify-between items-center py-2 px-3 rounded-lg bg-emerald-50/70 border border-emerald-100">
+                  <span className="text-emerald-900 font-medium">Additional Confirmed Incentives ({calc.additional_incentive_pct || 0}%):</span>
+                  <span className="font-bold text-emerald-700">{formatCurrency(calc.additional_incentives_received || 0, sym)}</span>
                 </div>
-                <div className="flex justify-between py-1.5 border-b border-slate-100">
-                  <span className="text-slate-600 font-semibold">Total Discount Benefit (uPVC/PPRC):</span>
-                  <span className="font-bold text-navy-900">{formatCurrency(calc.total_discount_benefit || 0, sym)}</span>
+                <div className="flex justify-between items-center py-2 px-3 rounded-lg bg-indigo-50/80 border border-indigo-200">
+                  <span className="text-indigo-950 font-bold">Total Discount Benefit (uPVC/PPRC):</span>
+                  <span className="font-extrabold text-[#0b1f3a]">{formatCurrency(calc.total_discount_benefit || 0, sym)}</span>
                 </div>
-                <div className="flex justify-between py-1.5 text-amber-700">
-                  <span>Pending Incentives (Excluded until received/adjusted):</span>
-                  <span className="font-semibold">{formatCurrency(calc.pending_incentives_excluded || 0, sym)}</span>
+                <div className="flex justify-between items-center py-2 px-3 rounded-lg bg-amber-50/80 border border-amber-200 text-amber-800">
+                  <span className="font-medium">Pending Incentives (Excluded until received/adjusted):</span>
+                  <span className="font-bold">{formatCurrency(calc.pending_incentives_excluded || 0, sym)}</span>
                 </div>
               </div>
             </div>
 
             {/* Section 8: Overall Supplier Account Totals */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5 shadow-xs">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="bg-white border border-indigo-200/80 rounded-2xl p-5 space-y-3.5 shadow-sm">
+              <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-purple-600 text-white flex items-center justify-center shadow-xs shrink-0">
+                  <Scale className="w-4 h-4" />
+                </div>
                 <div>
-                  <h3 className="font-bold text-sm text-navy-900">Supplier Balance Summary (All-Time)</h3>
+                  <h3 className="font-bold text-sm text-[#0b1f3a]">Supplier Balance Summary (All-Time)</h3>
                   <p className="text-[11px] text-slate-500">Outstanding = Net Invoices − Payments − Confirmed Account Adjustments</p>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <div className="bg-slate-50 p-2.5 rounded-lg flex justify-between">
-                  <span className="text-slate-500">Gross Invoices</span>
+                <div className="bg-slate-50 border border-slate-200/70 p-2.5 rounded-xl flex justify-between items-center">
+                  <span className="text-slate-600">Gross Invoices</span>
                   <strong className="text-slate-900">{formatCurrency(k.all_time_gross_invoices || 0, sym)}</strong>
                 </div>
-                <div className="bg-slate-50 p-2.5 rounded-lg flex justify-between">
-                  <span className="text-slate-500">Fixed Discounts</span>
+                <div className="bg-blue-50/70 border border-blue-200/70 p-2.5 rounded-xl flex justify-between items-center">
+                  <span className="text-blue-800">Fixed Discounts</span>
                   <strong className="text-blue-700">{formatCurrency(k.all_time_fixed_discounts || 0, sym)}</strong>
                 </div>
-                <div className="bg-slate-50 p-2.5 rounded-lg flex justify-between">
-                  <span className="text-slate-500">Net Invoices</span>
-                  <strong className="text-navy-900">{formatCurrency(k.all_time_net_invoices || 0, sym)}</strong>
+                <div className="bg-indigo-50/70 border border-indigo-200/70 p-2.5 rounded-xl flex justify-between items-center">
+                  <span className="text-indigo-900">Net Invoices</span>
+                  <strong className="text-[#0b1f3a]">{formatCurrency(k.all_time_net_invoices || 0, sym)}</strong>
                 </div>
-                <div className="bg-slate-50 p-2.5 rounded-lg flex justify-between">
-                  <span className="text-slate-500">Total Payments</span>
+                <div className="bg-emerald-50/70 border border-emerald-200/70 p-2.5 rounded-xl flex justify-between items-center">
+                  <span className="text-emerald-800">Total Payments</span>
                   <strong className="text-emerald-700">{formatCurrency(k.all_time_payments || 0, sym)}</strong>
                 </div>
-                <div className="bg-slate-50 p-2.5 rounded-lg flex justify-between">
-                  <span className="text-slate-500">Incentives Confirmed</span>
-                  <strong className="text-emerald-700">{formatCurrency(k.total_incentive_received || 0, sym)}</strong>
+                <div className="bg-teal-50/70 border border-teal-200/70 p-2.5 rounded-xl flex justify-between items-center">
+                  <span className="text-teal-800">Incentives Confirmed</span>
+                  <strong className="text-teal-700">{formatCurrency(k.total_incentive_received || 0, sym)}</strong>
                 </div>
-                <div className="bg-slate-50 p-2.5 rounded-lg flex justify-between">
-                  <span className="text-slate-500">Incentives Pending</span>
-                  <strong className="text-amber-700">{formatCurrency(k.total_incentive_pending || 0, sym)}</strong>
+                <div className="bg-orange-50/70 border border-orange-200/70 p-2.5 rounded-xl flex justify-between items-center">
+                  <span className="text-orange-800">Incentives Pending</span>
+                  <strong className="text-orange-700">{formatCurrency(k.total_incentive_pending || 0, sym)}</strong>
                 </div>
-                <div className="bg-slate-50 p-2.5 rounded-lg flex justify-between">
-                  <span className="text-slate-500">Account Adjustments (Cr)</span>
-                  <strong className="text-indigo-700">{formatCurrency(k.all_time_adjustments_credit || 0, sym)}</strong>
+                <div className="bg-violet-50/70 border border-violet-200/70 p-2.5 rounded-xl flex justify-between items-center">
+                  <span className="text-violet-900">Account Adjustments (Cr)</span>
+                  <strong className="text-violet-700">{formatCurrency(k.all_time_adjustments_credit || 0, sym)}</strong>
                 </div>
-                <div className="bg-amber-50 border border-amber-200 p-2.5 rounded-lg flex justify-between">
-                  <span className="text-amber-900 font-semibold">Remaining Payable</span>
-                  <strong className="text-amber-950">{formatCurrency(k.remaining_outstanding_balance || 0, sym)}</strong>
+                <div className="bg-gradient-to-r from-amber-100 to-orange-100 border border-amber-300 p-2.5 rounded-xl flex justify-between items-center">
+                  <span className="text-amber-950 font-bold">Remaining Payable</span>
+                  <strong className="text-amber-950 font-extrabold">{formatCurrency(k.remaining_outstanding_balance || 0, sym)}</strong>
                 </div>
               </div>
             </div>
           </div>
 
           {/* Section 7: Sales Category Breakdown */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
-            <h3 className="font-bold text-sm text-navy-900 flex items-center gap-2 mb-3">
-              <Layers className="w-4 h-4 text-navy-800" /> Sales Category Breakdown (Incentive Separation)
-            </h3>
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+            <div className="flex items-center gap-2.5 mb-3.5">
+              <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#0b1f3a] to-blue-700 text-white flex items-center justify-center shadow-xs">
+                <Layers className="w-4 h-4" />
+              </div>
+              <h3 className="font-bold text-sm text-[#0b1f3a]">Sales Category Breakdown (Incentive Separation)</h3>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-              <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-4 space-y-1.5">
-                <div className="font-bold text-emerald-950">Category 1: uPVC &amp; PPRC Items</div>
+              <div className="border border-emerald-200 bg-gradient-to-br from-emerald-50/80 via-white to-teal-50/60 rounded-2xl p-4 space-y-2 shadow-xs">
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-emerald-200/70">
+                  <div className="font-bold text-emerald-950 flex items-center gap-1.5">
+                    <span className="w-6 h-6 rounded-lg bg-emerald-500 text-white flex items-center justify-center">
+                      <Wrench className="w-3.5 h-3.5" />
+                    </span>
+                    Category 1: uPVC &amp; PPRC
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">Eligible</span>
+                </div>
                 <div className="flex justify-between"><span>Total Invoice Sales:</span><strong>{formatCurrency(cat.upvc_pprc?.gross_sales || 0, sym)}</strong></div>
-                <div className="flex justify-between"><span>Fixed Discount:</span><strong>{formatCurrency(cat.upvc_pprc?.fixed_discount || 0, sym)}</strong></div>
+                <div className="flex justify-between"><span>Fixed Discount:</span><strong className="text-blue-700">{formatCurrency(cat.upvc_pprc?.fixed_discount || 0, sym)}</strong></div>
                 <div className="flex justify-between"><span>Net Purchase Amount:</span><strong>{formatCurrency(cat.upvc_pprc?.net_purchase_amount || 0, sym)}</strong></div>
                 <div className="flex justify-between"><span>Incentives Received:</span><strong className="text-emerald-700">{formatCurrency(cat.upvc_pprc?.incentives_received || 0, sym)}</strong></div>
-                <div className="flex justify-between pt-1 border-t border-emerald-200"><span>Effective Discount %:</span><strong className="text-emerald-800">{cat.upvc_pprc?.effective_discount_pct || 0}%</strong></div>
+                <div className="flex justify-between pt-1.5 border-t border-emerald-200"><span>Effective Discount %:</span><strong className="text-emerald-800 text-sm">{cat.upvc_pprc?.effective_discount_pct || 0}%</strong></div>
               </div>
 
-              <div className="border border-slate-200 rounded-xl p-4 space-y-1.5">
-                <div className="font-bold text-slate-900">Category 2: Water Tanks (Non-Eligible)</div>
+              <div className="border border-sky-200 bg-gradient-to-br from-sky-50/80 via-white to-cyan-50/60 rounded-2xl p-4 space-y-2 shadow-xs">
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-sky-200/70">
+                  <div className="font-bold text-sky-950 flex items-center gap-1.5">
+                    <span className="w-6 h-6 rounded-lg bg-sky-500 text-white flex items-center justify-center">
+                      <Droplets className="w-3.5 h-3.5" />
+                    </span>
+                    Category 2: Water Tanks
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-[10px] font-bold">Non-Eligible</span>
+                </div>
                 <div className="flex justify-between"><span>Total Water Tanks Sales:</span><strong>{formatCurrency(cat.water_tanks?.gross_sales || 0, sym)}</strong></div>
-                <div className="flex justify-between"><span>Total Tanks Discount:</span><strong>{formatCurrency(cat.water_tanks?.total_discount || 0, sym)}</strong></div>
-                <div className="flex justify-between pt-1 border-t border-slate-100"><span>Net Purchase Amount:</span><strong>{formatCurrency(cat.water_tanks?.net_purchase_amount || 0, sym)}</strong></div>
+                <div className="flex justify-between"><span>Total Tanks Discount:</span><strong className="text-sky-700">{formatCurrency(cat.water_tanks?.total_discount || 0, sym)}</strong></div>
+                <div className="flex justify-between pt-1.5 border-t border-sky-200"><span>Net Purchase Amount:</span><strong>{formatCurrency(cat.water_tanks?.net_purchase_amount || 0, sym)}</strong></div>
               </div>
 
-              <div className="border border-slate-200 rounded-xl p-4 space-y-1.5">
-                <div className="font-bold text-slate-900">Category 3: Other Items (Non-Eligible)</div>
-                <div className="text-[11px] text-slate-400">Flush Tanks, Manhole Covers, Garden Pipes, Other Products</div>
+              <div className="border border-violet-200 bg-gradient-to-br from-violet-50/80 via-white to-purple-50/60 rounded-2xl p-4 space-y-2 shadow-xs">
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-violet-200/70">
+                  <div className="font-bold text-violet-950 flex items-center gap-1.5">
+                    <span className="w-6 h-6 rounded-lg bg-violet-500 text-white flex items-center justify-center">
+                      <Package className="w-3.5 h-3.5" />
+                    </span>
+                    Category 3: Other Items
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 text-[10px] font-bold">Non-Eligible</span>
+                </div>
+                <div className="text-[11px] text-violet-700">Flush Tanks, Manhole Covers, Garden Pipes, Other Products</div>
                 <div className="flex justify-between"><span>Total Other Items Sales:</span><strong>{formatCurrency(cat.other_items?.gross_sales || 0, sym)}</strong></div>
-                <div className="flex justify-between"><span>Applicable Discounts:</span><strong>{formatCurrency(cat.other_items?.total_discount || 0, sym)}</strong></div>
-                <div className="flex justify-between pt-1 border-t border-slate-100"><span>Net Purchase Amount:</span><strong>{formatCurrency(cat.other_items?.net_purchase_amount || 0, sym)}</strong></div>
+                <div className="flex justify-between"><span>Applicable Discounts:</span><strong className="text-violet-700">{formatCurrency(cat.other_items?.total_discount || 0, sym)}</strong></div>
+                <div className="flex justify-between pt-1.5 border-t border-violet-200"><span>Net Purchase Amount:</span><strong>{formatCurrency(cat.other_items?.net_purchase_amount || 0, sym)}</strong></div>
               </div>
             </div>
           </div>
