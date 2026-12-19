@@ -9,12 +9,10 @@ import {
   Clock,
   CreditCard,
   Download,
-  Droplets,
   Edit2,
   FileSpreadsheet,
   FileText,
   Layers,
-  Package,
   Percent,
   Plus,
   Receipt,
@@ -27,7 +25,6 @@ import {
   TrendingUp,
   Truck,
   Wallet,
-  Wrench,
 } from 'lucide-react';
 import { apiFetch, downloadWithAuth, formatCurrency } from '../api';
 import { exportReportPdf } from '../pdfExport';
@@ -454,8 +451,8 @@ export default function SupplierAccountPage({ company }: Props) {
                     <div className="text-xs text-emerald-800 font-semibold">Total uPVC &amp; PPRC Sales</div>
                     <div className="text-xl font-extrabold text-emerald-950 mt-1.5">{formatCurrency(k.total_upvc_pprc_sales || 0, sym)}</div>
                   </div>
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-sm shrink-0">
-                    <Wrench className="w-4 h-4" />
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow-sm shrink-0 p-1.5">
+                    <img src="/icons/elbow.png" alt="uPVC & PPRC Elbow" className="w-full h-full object-contain" />
                   </div>
                 </div>
                 <div className="mt-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
@@ -469,8 +466,8 @@ export default function SupplierAccountPage({ company }: Props) {
                     <div className="text-xs text-sky-900 font-semibold">Total Water Tanks Sales</div>
                     <div className="text-xl font-extrabold text-sky-950 mt-1.5">{formatCurrency(k.total_water_tanks_sales || 0, sym)}</div>
                   </div>
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-600 text-white flex items-center justify-center shadow-sm shrink-0">
-                    <Droplets className="w-4 h-4" />
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-600 flex items-center justify-center shadow-sm shrink-0 p-1.5">
+                    <img src="/icons/water-tank.png" alt="Water Tank" className="w-full h-full object-contain" />
                   </div>
                 </div>
                 <div className="text-[11px] text-sky-700 mt-2 font-medium">Tracked separately (Non-Eligible)</div>
@@ -482,8 +479,8 @@ export default function SupplierAccountPage({ company }: Props) {
                     <div className="text-xs text-violet-900 font-semibold">Total Other Items Sales</div>
                     <div className="text-xl font-extrabold text-violet-950 mt-1.5">{formatCurrency(k.total_other_items_sales || 0, sym)}</div>
                   </div>
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 text-white flex items-center justify-center shadow-sm shrink-0">
-                    <Package className="w-4 h-4" />
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shadow-sm shrink-0 p-1.5">
+                    <img src="/icons/flush-tank.png" alt="Flush Tank & Other Items" className="w-full h-full object-contain" />
                   </div>
                 </div>
                 <div className="text-[11px] text-violet-700 mt-2 font-medium">Flush Tanks, Manhole, Garden Pipe</div>
@@ -703,9 +700,9 @@ export default function SupplierAccountPage({ company }: Props) {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
               <div className="border border-emerald-200 bg-gradient-to-br from-emerald-50/80 via-white to-teal-50/60 rounded-2xl p-4 space-y-2 shadow-xs">
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-emerald-200/70">
-                  <div className="font-bold text-emerald-950 flex items-center gap-1.5">
-                    <span className="w-6 h-6 rounded-lg bg-emerald-500 text-white flex items-center justify-center">
-                      <Wrench className="w-3.5 h-3.5" />
+                  <div className="font-bold text-emerald-950 flex items-center gap-2">
+                    <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center p-1 shadow-xs">
+                      <img src="/icons/elbow.png" alt="uPVC & PPRC Elbow" className="w-full h-full object-contain" />
                     </span>
                     Category 1: uPVC &amp; PPRC
                   </div>
@@ -720,9 +717,9 @@ export default function SupplierAccountPage({ company }: Props) {
 
               <div className="border border-sky-200 bg-gradient-to-br from-sky-50/80 via-white to-cyan-50/60 rounded-2xl p-4 space-y-2 shadow-xs">
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-sky-200/70">
-                  <div className="font-bold text-sky-950 flex items-center gap-1.5">
-                    <span className="w-6 h-6 rounded-lg bg-sky-500 text-white flex items-center justify-center">
-                      <Droplets className="w-3.5 h-3.5" />
+                  <div className="font-bold text-sky-950 flex items-center gap-2">
+                    <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-sky-500 to-cyan-600 flex items-center justify-center p-1 shadow-xs">
+                      <img src="/icons/water-tank.png" alt="Water Tank" className="w-full h-full object-contain" />
                     </span>
                     Category 2: Water Tanks
                   </div>
@@ -735,9 +732,9 @@ export default function SupplierAccountPage({ company }: Props) {
 
               <div className="border border-violet-200 bg-gradient-to-br from-violet-50/80 via-white to-purple-50/60 rounded-2xl p-4 space-y-2 shadow-xs">
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-violet-200/70">
-                  <div className="font-bold text-violet-950 flex items-center gap-1.5">
-                    <span className="w-6 h-6 rounded-lg bg-violet-500 text-white flex items-center justify-center">
-                      <Package className="w-3.5 h-3.5" />
+                  <div className="font-bold text-violet-950 flex items-center gap-2">
+                    <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center p-1 shadow-xs">
+                      <img src="/icons/flush-tank.png" alt="Flush Tank & Other Items" className="w-full h-full object-contain" />
                     </span>
                     Category 3: Other Items
                   </div>

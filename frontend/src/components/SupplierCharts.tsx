@@ -67,6 +67,7 @@ export function SupplierDashboardCharts({
 }: SupplierChartsProps) {
   const [granularity, setGranularity] = useState<'monthly' | 'yearly'>('monthly');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [hoveredSeg, setHoveredSeg] = useState<number | null>(null);
 
   const k = dash?.kpis || {};
   const calc = dash?.actualDiscountCalculator || {};
@@ -167,12 +168,38 @@ export function SupplierDashboardCharts({
   const otherVal = Number(cat.other_items?.gross_sales || 0);
   const totalMix = upvcVal + tankVal + otherVal;
   const mixSegments = [
-    { label: 'uPVC & PPRC (Eligible)', value: upvcVal, color: '#10b981', pill: 'bg-emerald-100 text-emerald-800' },
-    { label: 'Water Tanks (Non-Eligible)', value: tankVal, color: '#0ea5e9', pill: 'bg-sky-100 text-sky-800' },
-    { label: 'Other Items (Non-Eligible)', value: otherVal, color: '#8b5cf6', pill: 'bg-violet-100 text-violet-800' },
+    {
+      label: 'uPVC & PPRC (Eligible)',
+      shortLabel: 'uPVC & PPRC',
+      value: upvcVal,
+      color: '#10b981',
+      gradId: 'url(#donutGradUpvc)',
+      icon: '/icons/elbow.png',
+      badgeBg: 'from-emerald-500 to-teal-600',
+    },
+    {
+      label: 'Water Tanks (Non-Eligible)',
+      shortLabel: 'Water Tanks',
+      value: tankVal,
+      color: '#0ea5e9',
+      gradId: 'url(#donutGradTank)',
+      icon: '/icons/water-tank.png',
+      badgeBg: 'from-sky-500 to-cyan-600',
+    },
+    {
+      label: 'Other Items (Non-Eligible)',
+      shortLabel: 'Other Items',
+      value: otherVal,
+      color: '#8b5cf6',
+      gradId: 'url(#donutGradOther)',
+      icon: '/icons/flush-tank.png',
+      badgeBg: 'from-violet-500 to-purple-600',
+    },
   ];
-  const radius = 44;
+  const activeSegmentsCount = mixSegments.filter((s) => s.value > 0).length;
+  const radius = 64;
   const circumference = 2 * Math.PI * radius;
+  const segmentGap = activeSegmentsCount > 1 ? 4 : 0;
   let donutOffset = 0;
 
   // Settlement & Discount stats
@@ -347,46 +374,118 @@ export function SupplierDashboardCharts({
             </div>
           </div>
 
-          <div className="flex flex-col items-center my-1">
-            <div className="relative w-36 h-36">
-              <svg viewBox="0 0 110 110" className="w-full h-full -rotate-90">
-                <circle cx="55" cy="55" r={radius} fill="none" stroke="#e2e8f0" strokeWidth="14" />
-                {totalMix > 0 &&
-                  mixSegments.map((seg) => {
-                    if (seg.value <= 0) return null;
-                    const len = (seg.value / totalMix) * circumference;
-                    const el = (
-                      <circle
-                        key={seg.label}
-                        cx="55"
-                        cy="55"
-                        r={radius}
-                        fill="none"
-                        stroke={seg.color}
-                        strokeWidth="14"
-                        strokeDasharray={`${len} ${circumference - len}`}
-                        strokeDashoffset={-donutOffset}
-                      />
-                    );
-                    donutOffset += len;
-                    return el;
-                  })}
+          <div className="flex flex-col items-center my-2">
+            <div className="relative w-44 h-44 flex items-center justify-center">
+              <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xs">
+                <defs>
+                  <linearGradient id="donutGradUpvc" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#34d399" />
+                    <stop offset="100%" stopColor="#059669" />
+                  </linearGradient>
+                  <linearGradient id="donutGradTank" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#38bdf8" />
+                    <stop offset="100%" stopColor="#0284c7" />
+                  </linearGradient>
+                  <linearGradient id="donutGradOther" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#a78bfa" />
+                    <stop offset="100%" stopColor="#7c3aed" />
+                  </linearGradient>
+                </defs>
+
+                {/* Soft outer halo track */}
+                <circle cx="90" cy="90" r={radius} fill="none" stroke="#f1f5f9" strokeWidth="22" />
+                {totalMix === 0 && (
+                  <circle
+                    cx="90"
+                    cy="90"
+                    r={radius}
+                    fill="none"
+                    stroke="#cbd5e1"
+                    strokeWidth="18"
+                    strokeDasharray="8 7"
+                    strokeLinecap="round"
+                  />
+                )}
+
+                <g transform="rotate(-90 90 90)">
+                  {totalMix > 0 &&
+                    mixSegments.map((seg, idx) => {
+                      if (seg.value <= 0) return null;
+                      const rawLen = (seg.value / totalMix) * circumference;
+                      const drawLen = Math.max(2, rawLen - segmentGap);
+                      const isActive = hoveredSeg === idx;
+                      const el = (
+                        <circle
+                          key={seg.label}
+                          cx="90"
+                          cy="90"
+                          r={radius}
+                          fill="none"
+                          stroke={seg.gradId}
+                          strokeWidth={isActive ? 24 : 20}
+                          strokeLinecap={activeSegmentsCount > 1 ? 'round' : 'butt'}
+                          strokeDasharray={`${drawLen} ${circumference - drawLen}`}
+                          strokeDashoffset={-(donutOffset + segmentGap / 2)}
+                          className="transition-all duration-200 cursor-pointer"
+                          onMouseEnter={() => setHoveredSeg(idx)}
+                          onMouseLeave={() => setHoveredSeg(null)}
+                        />
+                      );
+                      donutOffset += rawLen;
+                      return el;
+                    })}
+                </g>
+
+                {/* Clean center medallion */}
+                <circle cx="90" cy="90" r="47" fill="#ffffff" stroke="#e2e8f0" strokeWidth="1.5" />
               </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
-                <span className="text-[10px] uppercase font-bold text-slate-400">All Sales</span>
-                <span className="text-base font-extrabold text-[#0b1f3a]">{compactAmount(totalMix)}</span>
+
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-5 pointer-events-none">
+                {hoveredSeg !== null && mixSegments[hoveredSeg] && totalMix > 0 ? (
+                  <>
+                    <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500 truncate max-w-[92px]">
+                      {mixSegments[hoveredSeg].shortLabel}
+                    </span>
+                    <span className="text-lg font-extrabold text-[#0b1f3a] leading-tight">
+                      {Math.round((mixSegments[hoveredSeg].value / totalMix) * 1000) / 10}%
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      {formatCurrency(mixSegments[hoveredSeg].value, currencySymbol)}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-[10px] uppercase tracking-wider font-bold text-slate-400">All Sales</span>
+                    <span className="text-lg font-extrabold text-[#0b1f3a] leading-tight mt-0.5">
+                      {totalMix > 0 ? compactAmount(totalMix) : 'Rs. 0'}
+                    </span>
+                    <span className="text-[10px] font-medium text-slate-400">
+                      {totalMix > 0 ? 'Hover slice' : 'No invoices'}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
 
-          <div className="space-y-2.5 mt-3">
-            {mixSegments.map((seg) => {
+          <div className="space-y-2.5 mt-2">
+            {mixSegments.map((seg, idx) => {
               const pct = totalMix > 0 ? Math.round((seg.value / totalMix) * 1000) / 10 : 0;
+              const isHighlighted = hoveredSeg === idx;
               return (
-                <div key={seg.label} className="space-y-1">
+                <div
+                  key={seg.label}
+                  onMouseEnter={() => setHoveredSeg(idx)}
+                  onMouseLeave={() => setHoveredSeg(null)}
+                  className={`space-y-1 p-1.5 rounded-xl transition cursor-pointer ${isHighlighted ? 'bg-slate-50' : ''}`}
+                >
                   <div className="flex items-center justify-between text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
-                      <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: seg.color }} />
+                    <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                      <span
+                        className={`w-5 h-5 rounded-md bg-gradient-to-br ${seg.badgeBg} flex items-center justify-center p-0.5 shrink-0`}
+                      >
+                        <img src={seg.icon} alt={seg.shortLabel} className="w-full h-full object-contain" />
+                      </span>
                       {seg.label}
                     </span>
                     <span className="font-bold text-slate-900">
