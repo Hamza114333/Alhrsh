@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Search, Plus, Edit2, AlertTriangle, CheckCircle2, Layers } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../api';
 import { hasPermission } from '../permissions';
@@ -34,28 +34,51 @@ export default function UniversalCatalogPage({ user, currencySymbol }: Props) {
   const canAdd = hasPermission(user, 'add_items');
   const canEdit = hasPermission(user, 'edit_items');
 
-  async function loadData() {
-    setLoading(true);
+  const loadCategories = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [upcRes, catRes] = await Promise.all([
-        apiFetch<{ universal_products: UniversalProduct[]; brands: Brand[] }>(
-          `/api/catalog/universal-products?matrix=1&q=${encodeURIComponent(search)}&category_id=${categoryFilter}`
-        ),
-        apiFetch<{ categories: Category[] }>('/api/catalog/categories'),
-      ]);
-      setProducts(upcRes.universal_products);
-      setBrands(upcRes.brands || []);
-      setCategories(catRes.categories || []);
+      const catRes = await apiFetch<{ categories: Category[] }>('/api/catalog/categories', { signal });
+      if (!signal?.aborted) setCategories(catRes.categories || []);
     } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
+      if (err?.name !== 'AbortError') setError(err.message);
     }
-  }
+  }, []);
+
+  const loadData = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      try {
+        const upcRes = await apiFetch<{ universal_products: UniversalProduct[]; brands: Brand[] }>(
+          `/api/catalog/universal-products?matrix=1&q=${encodeURIComponent(search)}&category_id=${categoryFilter}`,
+          { signal }
+        );
+        if (signal?.aborted) return;
+        setProducts(upcRes.universal_products);
+        setBrands(upcRes.brands || []);
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') setError(err.message);
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [search, categoryFilter]
+  );
 
   useEffect(() => {
-    loadData();
-  }, [categoryFilter]);
+    const controller = new AbortController();
+    loadCategories(controller.signal);
+    return () => controller.abort();
+  }, [loadCategories]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      loadData(controller.signal);
+    }, search.trim() ? 220 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadData, search]);
 
   function openNew() {
     setEditing(null);
@@ -159,7 +182,7 @@ export default function UniversalCatalogPage({ user, currencySymbol }: Props) {
           ))}
         </select>
         <button
-          onClick={loadData}
+          onClick={() => loadData()}
           className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-sm font-medium cursor-pointer"
         >
           Search

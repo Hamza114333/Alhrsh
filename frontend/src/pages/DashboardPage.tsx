@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building,
   Package,
@@ -29,24 +29,35 @@ export default function DashboardPage({ user, currencySymbol, onNavigate, onOpen
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    apiFetch('/api/billing/dashboard')
-      .then(setData)
-      .catch(() => setData(null))
-      .finally(() => setLoading(false));
+    const controller = new AbortController();
+    apiFetch('/api/billing/dashboard', { signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted) setData(res);
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') setData(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   }, []);
+
+  const kpis = useMemo(() => data?.kpis || {}, [data]);
+  const cards = useMemo(
+    () => [
+      { label: 'Total Brands', value: kpis.totalBrands ?? 0, icon: Building, color: 'text-blue-700 bg-blue-50 border-blue-200', page: 'brands' },
+      { label: 'Universal & Brand Products', value: `${kpis.totalUniversalProducts ?? 0} / ${kpis.totalBrandProducts ?? 0}`, icon: Package, color: 'text-indigo-700 bg-indigo-50 border-indigo-200', page: 'universal-catalog' },
+      { label: 'Total Customers', value: kpis.totalCustomers ?? 0, icon: Users, color: 'text-emerald-700 bg-emerald-50 border-emerald-200', page: 'customers' },
+      { label: 'Total Quotations', value: kpis.totalQuotations ?? 0, icon: FileText, color: 'text-amber-700 bg-amber-50 border-amber-200', page: 'quotations' },
+      { label: 'Total Invoices', value: kpis.totalInvoices ?? 0, icon: Receipt, color: 'text-slate-700 bg-slate-100 border-slate-300', page: 'billing' },
+    ],
+    [kpis]
+  );
 
   if (loading) {
     return <div className="p-6 text-slate-500 text-sm">Loading ALHRSH dashboard...</div>;
   }
-
-  const kpis = data?.kpis || {};
-  const cards = [
-    { label: 'Total Brands', value: kpis.totalBrands ?? 0, icon: Building, color: 'text-blue-700 bg-blue-50 border-blue-200', page: 'brands' },
-    { label: 'Universal & Brand Products', value: `${kpis.totalUniversalProducts ?? 0} / ${kpis.totalBrandProducts ?? 0}`, icon: Package, color: 'text-indigo-700 bg-indigo-50 border-indigo-200', page: 'universal-catalog' },
-    { label: 'Total Customers', value: kpis.totalCustomers ?? 0, icon: Users, color: 'text-emerald-700 bg-emerald-50 border-emerald-200', page: 'customers' },
-    { label: 'Total Quotations', value: kpis.totalQuotations ?? 0, icon: FileText, color: 'text-amber-700 bg-amber-50 border-amber-200', page: 'quotations' },
-    { label: 'Total Invoices', value: kpis.totalInvoices ?? 0, icon: Receipt, color: 'text-slate-700 bg-slate-100 border-slate-300', page: 'billing' },
-  ];
 
   return (
     <div className="space-y-6">

@@ -24,73 +24,91 @@ const uploadRestore = multer({
 });
 
 router.get('/settings', requireAuth, (req, res) => {
-  const db = getDb();
-  const settings = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
-  if (settings && req.user.role !== 'Admin') {
-    settings.gemini_api_key = settings.gemini_api_key ? 'configured' : '';
+  try {
+    const db = getDb();
+    const settings = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
+    if (settings && req.user.role !== 'Admin') {
+      settings.gemini_api_key = settings.gemini_api_key ? 'configured' : '';
+    }
+    if (settings) {
+      settings.mongodb_uri = settings.mongodb_uri ? 'configured' : '';
+    }
+    return res.status(200).json({ settings });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Failed to load settings' });
+  } finally {
+    // Get settings finalized
   }
-  if (settings) {
-    settings.mongodb_uri = settings.mongodb_uri ? 'configured' : '';
-  }
-  res.json({ settings });
 });
 
 router.put('/settings', requireAuth, requireRole('Admin'), (req, res) => {
-  const {
-    company_name,
-    tagline,
-    address,
-    phone,
-    email,
-    tax_number,
-    currency_symbol,
-    invoice_prefix,
-    next_invoice_number,
-    quotation_prefix,
-    next_quotation_number,
-    invoice_footer_note,
-    quotation_footer_note,
-    allow_operator_price_override,
-    gemini_api_key,
-  } = req.body || {};
+  try {
+    const {
+      company_name,
+      tagline,
+      address,
+      phone,
+      email,
+      tax_number,
+      currency_symbol,
+      invoice_prefix,
+      next_invoice_number,
+      quotation_prefix,
+      next_quotation_number,
+      invoice_footer_note,
+      quotation_footer_note,
+      allow_operator_price_override,
+      gemini_api_key,
+    } = req.body || {};
 
-  const db = getDb();
-  const cur = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
+    const db = getDb();
+    const cur = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
 
-  db.prepare(
-    `UPDATE company_settings
-     SET company_name = ?, tagline = ?, address = ?, phone = ?, email = ?, tax_number = ?,
-         currency_symbol = ?, invoice_prefix = ?, next_invoice_number = ?, quotation_prefix = ?,
-         next_quotation_number = ?, invoice_footer_note = ?, quotation_footer_note = ?,
-         allow_operator_price_override = ?, gemini_api_key = ?, updated_at = datetime('now')
-     WHERE id = 1`
-  ).run(
-    company_name ?? cur.company_name,
-    tagline ?? cur.tagline,
-    address ?? cur.address,
-    phone ?? cur.phone,
-    email ?? cur.email,
-    tax_number ?? cur.tax_number,
-    currency_symbol ?? cur.currency_symbol,
-    invoice_prefix ?? cur.invoice_prefix,
-    next_invoice_number !== undefined ? Number(next_invoice_number) : cur.next_invoice_number,
-    quotation_prefix ?? cur.quotation_prefix,
-    next_quotation_number !== undefined ? Number(next_quotation_number) : cur.next_quotation_number,
-    invoice_footer_note ?? cur.invoice_footer_note,
-    quotation_footer_note ?? cur.quotation_footer_note,
-    allow_operator_price_override !== undefined ? (allow_operator_price_override ? 1 : 0) : cur.allow_operator_price_override,
-    gemini_api_key !== undefined ? String(gemini_api_key || '').trim() : cur.gemini_api_key ?? ''
-  );
+    db.prepare(
+      `UPDATE company_settings
+       SET company_name = ?, tagline = ?, address = ?, phone = ?, email = ?, tax_number = ?,
+           currency_symbol = ?, invoice_prefix = ?, next_invoice_number = ?, quotation_prefix = ?,
+           next_quotation_number = ?, invoice_footer_note = ?, quotation_footer_note = ?,
+           allow_operator_price_override = ?, gemini_api_key = ?, updated_at = datetime('now')
+       WHERE id = 1`
+    ).run(
+      company_name ?? cur.company_name,
+      tagline ?? cur.tagline,
+      address ?? cur.address,
+      phone ?? cur.phone,
+      email ?? cur.email,
+      tax_number ?? cur.tax_number,
+      currency_symbol ?? cur.currency_symbol,
+      invoice_prefix ?? cur.invoice_prefix,
+      next_invoice_number !== undefined ? Number(next_invoice_number) : cur.next_invoice_number,
+      quotation_prefix ?? cur.quotation_prefix,
+      next_quotation_number !== undefined ? Number(next_quotation_number) : cur.next_quotation_number,
+      invoice_footer_note ?? cur.invoice_footer_note,
+      quotation_footer_note ?? cur.quotation_footer_note,
+      allow_operator_price_override !== undefined ? (allow_operator_price_override ? 1 : 0) : cur.allow_operator_price_override,
+      gemini_api_key !== undefined ? String(gemini_api_key || '').trim() : cur.gemini_api_key ?? ''
+    );
 
-  logAudit(req.user, 'UPDATE_SETTINGS', 'company_settings', 1, 'Updated company & billing settings');
-  res.json({ ok: true });
+    logAudit(req.user, 'UPDATE_SETTINGS', 'company_settings', 1, 'Updated company & billing settings');
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Failed to update settings' });
+  } finally {
+    // Update settings finalized
+  }
 });
 
 router.get('/audit-logs', requireAuth, requirePermission('view_audit'), (req, res) => {
-  const db = getDb();
-  const limit = Math.min(Number(req.query.limit || 150), 500);
-  const logs = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?').all(limit);
-  res.json({ logs });
+  try {
+    const db = getDb();
+    const limit = Math.min(Number(req.query.limit || 150), 500);
+    const logs = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?').all(limit);
+    return res.status(200).json({ logs });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Failed to load audit logs' });
+  } finally {
+    // Audit logs finalized
+  }
 });
 
 router.get('/backup-db', requireAuth, requireRole('Admin'), async (req, res) => {
@@ -98,7 +116,7 @@ router.get('/backup-db', requireAuth, requireRole('Admin'), async (req, res) => 
   try {
     exportDbBackup(snapPath);
     logAudit(req.user, 'BACKUP_DATABASE', 'system', 'db', 'Exported SQLite database backup');
-    res.download(snapPath, `ALHRSH_Backup_${new Date().toISOString().slice(0, 10)}.db`, () => {
+    return res.status(200).download(snapPath, `ALHRSH_Backup_${new Date().toISOString().slice(0, 10)}.db`, () => {
       try {
         if (fs.existsSync(snapPath)) fs.unlinkSync(snapPath);
       } catch {
@@ -106,7 +124,9 @@ router.get('/backup-db', requireAuth, requireRole('Admin'), async (req, res) => 
       }
     });
   } catch (err) {
-    res.status(500).json({ error: `Backup failed: ${err.message}` });
+    return res.status(500).json({ error: `Backup failed: ${err.message}` });
+  } finally {
+    // Backup request finalized
   }
 });
 
@@ -119,7 +139,6 @@ router.post('/restore-db', requireAuth, requireRole('Admin'), uploadRestore.sing
     const tables = inspectSqliteBackupTables(tmpFile);
 
     if (!tables.includes('users') || !tables.includes('brands') || !tables.includes('universal_products')) {
-      fs.unlinkSync(tmpFile);
       return res.status(400).json({ error: 'Invalid ALHRSH backup file: missing core tables' });
     }
 
@@ -134,21 +153,21 @@ router.post('/restore-db', requireAuth, requireRole('Admin'), uploadRestore.sing
       if (fs.existsSync(DB_PATH + suffix)) fs.unlinkSync(DB_PATH + suffix);
     }
     fs.copyFileSync(tmpFile, DB_PATH);
-    fs.unlinkSync(tmpFile);
 
     reopenDb();
     logAudit(req.user, 'RESTORE_DATABASE', 'system', 'db', 'Restored database from uploaded backup file');
-    res.json({ ok: true, message: 'Database restored successfully' });
+    return res.status(200).json({ ok: true, message: 'Database restored successfully' });
   } catch (err) {
+    reopenDb();
+    return res.status(500).json({ error: `Restore failed: ${err.message}` });
+  } finally {
     if (fs.existsSync(tmpFile)) {
       try {
         fs.unlinkSync(tmpFile);
       } catch {
-        // ignore
+        // ignore cleanup
       }
     }
-    reopenDb();
-    res.status(500).json({ error: `Restore failed: ${err.message}` });
   }
 });
 

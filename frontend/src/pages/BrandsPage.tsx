@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Building, Plus, Edit2, Trash2, Package, Search, Link2, Check, Layers } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../api';
 import SearchableSelect from '../components/SearchableSelect';
@@ -51,58 +51,67 @@ export default function BrandsPage({ user, currencySymbol }: Props) {
   const canEdit = hasPermission(user, 'edit_items');
   const canDelete = hasPermission(user, 'delete_items');
 
-  async function loadAll() {
+  const loadAll = useCallback(async (signal?: AbortSignal) => {
     try {
       const [bRes, uRes, cRes] = await Promise.all([
-        apiFetch<{ brands: Brand[] }>('/api/catalog/brands'),
-        apiFetch<{ universal_products: UniversalProduct[] }>('/api/catalog/universal-products'),
-        apiFetch<{ categories: Category[] }>('/api/catalog/categories'),
+        apiFetch<{ brands: Brand[] }>('/api/catalog/brands', { signal }),
+        apiFetch<{ universal_products: UniversalProduct[] }>('/api/catalog/universal-products', { signal }),
+        apiFetch<{ categories: Category[] }>('/api/catalog/categories', { signal }),
       ]);
+      if (signal?.aborted) return;
       setBrands(bRes.brands);
       setUpcs(uRes.universal_products);
       setCategories(cRes.categories);
-      if (!selectedBrand && bRes.brands.length > 0) {
-        setSelectedBrand(bRes.brands[0]);
-      } else if (selectedBrand) {
-        const refreshed = bRes.brands.find((b) => b.id === selectedBrand.id) || bRes.brands[0] || null;
-        setSelectedBrand(refreshed);
-      }
+      setSelectedBrand((prev) => {
+        if (!prev) return bRes.brands[0] || null;
+        return bRes.brands.find((b) => b.id === prev.id) || bRes.brands[0] || null;
+      });
     } catch (err: any) {
-      setError(err.message);
+      if (err?.name !== 'AbortError') setError(err.message);
     }
-  }
-
-  async function loadBrandDetails(brandId: number, q = prodSearch, lineId = selectedLineId) {
-    try {
-      const [lineRes, prodRes] = await Promise.all([
-        apiFetch<{ product_lines: BrandProductLine[] }>(`/api/catalog/product-lines?brand_id=${brandId}`),
-        apiFetch<{ products: BrandProduct[] }>(
-          `/api/catalog/products?brand_id=${brandId}${lineId ? `&product_line_id=${lineId}` : ''}&q=${encodeURIComponent(q)}`
-        ),
-      ]);
-      setProductLines(lineRes.product_lines);
-      setProducts(prodRes.products);
-    } catch (err: any) {
-      setError(err.message);
-    }
-  }
-
-  useEffect(() => {
-    loadAll();
   }, []);
 
+  const loadBrandDetails = useCallback(
+    async (brandId: number, q = prodSearch, lineId = selectedLineId, signal?: AbortSignal) => {
+      try {
+        const [lineRes, prodRes] = await Promise.all([
+          apiFetch<{ product_lines: BrandProductLine[] }>(`/api/catalog/product-lines?brand_id=${brandId}`, { signal }),
+          apiFetch<{ products: BrandProduct[] }>(
+            `/api/catalog/products?brand_id=${brandId}${lineId ? `&product_line_id=${lineId}` : ''}&q=${encodeURIComponent(q)}`,
+            { signal }
+          ),
+        ]);
+        if (signal?.aborted) return;
+        setProductLines(lineRes.product_lines);
+        setProducts(prodRes.products);
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') setError(err.message);
+      }
+    },
+    [prodSearch, selectedLineId]
+  );
+
   useEffect(() => {
-    if (selectedBrand) {
-      setSelectedLineId('');
-      loadBrandDetails(selectedBrand.id, prodSearch, '');
-    }
+    const controller = new AbortController();
+    loadAll(controller.signal);
+    return () => controller.abort();
+  }, [loadAll]);
+
+  useEffect(() => {
+    setSelectedLineId('');
   }, [selectedBrand?.id]);
 
   useEffect(() => {
-    if (selectedBrand) {
-      loadBrandDetails(selectedBrand.id, prodSearch, selectedLineId);
-    }
-  }, [selectedLineId]);
+    if (!selectedBrand?.id) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      loadBrandDetails(selectedBrand.id, prodSearch, selectedLineId, controller.signal);
+    }, prodSearch.trim() ? 220 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [selectedBrand?.id, selectedLineId, prodSearch, loadBrandDetails]);
 
   function openNewBrand() {
     setEditingBrand(null);

@@ -10,6 +10,8 @@ export function getToken(): string | null {
 
 export function setToken(token: string | null) {
   memoryToken = token;
+  getResponseCache.clear();
+  inFlightGets.clear();
 }
 
 export function resolveApiUrl(path: string): string {
@@ -17,7 +19,47 @@ export function resolveApiUrl(path: string): string {
   return API_BASE ? `${API_BASE}${path.startsWith('/') ? path : `/${path}`}` : path;
 }
 
-export async function apiFetch<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+export interface ApiFetchOptions extends RequestInit {
+  skipCache?: boolean;
+}
+
+const GET_CACHE_TTL_MS = 3000;
+const inFlightGets = new Map<string, Promise<any>>();
+const getResponseCache = new Map<string, { data: any; expiresAt: number }>();
+
+export function invalidateApiCache(prefix?: string) {
+  if (!prefix) {
+    getResponseCache.clear();
+    return;
+  }
+  for (const key of getResponseCache.keys()) {
+    if (key.startsWith(prefix)) getResponseCache.delete(key);
+  }
+}
+
+function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+export async function apiFetch<T = any>(path: string, options: ApiFetchOptions = {}): Promise<T> {
+  const method = String(options.method || 'GET').toUpperCase();
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string> || {}),
   };
@@ -29,29 +71,69 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
     headers['Authorization'] = `Bearer ${memoryToken}`;
   }
 
-  const res = await fetch(resolveApiUrl(path), {
-    ...options,
-    credentials: 'include',
-    headers,
-  });
-  const contentType = res.headers.get('content-type') || '';
+  const isAuthPath = path.startsWith('/api/auth/');
+  const canCacheGet = method === 'GET' && !options.skipCache && !isAuthPath && !options.body;
+  const cacheKey = `${path}::${memoryToken || ''}`;
 
-  if (!res.ok) {
-    let errMsg = `Request failed (${res.status})`;
-    if (contentType.includes('application/json')) {
-      const data = await res.json().catch(() => ({}));
-      if (data.error) errMsg = data.error;
-    } else {
-      const txt = await res.text().catch(() => '');
-      if (txt) errMsg = txt;
+  if (method !== 'GET') {
+    // Ensure subsequent reads never see stale data after any mutation
+    getResponseCache.clear();
+    inFlightGets.clear();
+  } else if (canCacheGet) {
+    const cached = getResponseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return withAbortSignal(Promise.resolve(cached.data as T), options.signal);
     }
-    throw new Error(errMsg);
+    const existing = inFlightGets.get(cacheKey);
+    if (existing) {
+      return withAbortSignal(existing as Promise<T>, options.signal);
+    }
   }
 
-  if (contentType.includes('application/json')) {
-    return res.json();
+  const { skipCache: _skip, signal, ...fetchInit } = options;
+  const execPromise = (async () => {
+    const res = await fetch(resolveApiUrl(path), {
+      ...fetchInit,
+      // Only tie fetch lifetime to caller signal when not shared across callers
+      ...(canCacheGet ? {} : { signal }),
+      credentials: 'include',
+      headers,
+    });
+    const contentType = res.headers.get('content-type') || '';
+
+    if (!res.ok) {
+      let errMsg = `Request failed (${res.status})`;
+      if (contentType.includes('application/json')) {
+        const data = await res.json().catch(() => ({}));
+        if (data.error) errMsg = data.error;
+      } else {
+        const txt = await res.text().catch(() => '');
+        if (txt) errMsg = txt;
+      }
+      throw new Error(errMsg);
+    }
+
+    if (contentType.includes('application/json')) {
+      const json = await res.json();
+      if (canCacheGet) {
+        getResponseCache.set(cacheKey, { data: json, expiresAt: Date.now() + GET_CACHE_TTL_MS });
+      }
+      return json;
+    }
+    return res as unknown as T;
+  })();
+
+  if (canCacheGet) {
+    inFlightGets.set(cacheKey, execPromise);
+    execPromise.finally(() => {
+      if (inFlightGets.get(cacheKey) === execPromise) {
+        inFlightGets.delete(cacheKey);
+      }
+    });
+    return withAbortSignal(execPromise, signal);
   }
-  return res as unknown as T;
+
+  return execPromise;
 }
 
 export async function downloadWithAuth(path: string, filename?: string) {

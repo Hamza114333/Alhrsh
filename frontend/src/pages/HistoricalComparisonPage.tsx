@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { History, TrendingUp, TrendingDown, Minus } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../api';
 import { PriceList, Quotation } from '../types';
@@ -17,11 +17,13 @@ export default function HistoricalComparisonPage({ initialQuotationId, currencyS
   const [error, setError] = useState('');
 
   useEffect(() => {
+    const controller = new AbortController();
     Promise.all([
-      apiFetch<{ quotations: Quotation[] }>('/api/billing/quotations'),
-      apiFetch<{ price_lists: PriceList[] }>('/api/pricelists'),
+      apiFetch<{ quotations: Quotation[] }>('/api/billing/quotations', { signal: controller.signal }),
+      apiFetch<{ price_lists: PriceList[] }>('/api/pricelists', { signal: controller.signal }),
     ])
       .then(([qRes, plRes]) => {
+        if (controller.signal.aborted) return;
         setQuotations(qRes.quotations);
         setPriceLists(plRes.price_lists);
 
@@ -35,27 +37,43 @@ export default function HistoricalComparisonPage({ initialQuotationId, currencyS
           }
         }
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => {
+        if (e?.name !== 'AbortError') setError(e.message);
+      });
+    return () => controller.abort();
   }, [initialQuotationId]);
 
-  const currentQuotation = quotations.find((q) => String(q.id) === selectedQuotationId);
-  const brandPriceLists = priceLists.filter((pl) => pl.brand_id === currentQuotation?.brand_id);
+  const currentQuotation = useMemo(
+    () => quotations.find((q) => String(q.id) === selectedQuotationId),
+    [quotations, selectedQuotationId]
+  );
+  const brandPriceLists = useMemo(
+    () => priceLists.filter((pl) => pl.brand_id === currentQuotation?.brand_id),
+    [priceLists, currentQuotation?.brand_id]
+  );
 
   useEffect(() => {
     if (!selectedQuotationId || selectedVersionIds.length < 2) {
       setResult(null);
       return;
     }
+    const controller = new AbortController();
     setError('');
     apiFetch('/api/comparisons/historical', {
       method: 'POST',
+      signal: controller.signal,
       body: JSON.stringify({
         quotation_id: Number(selectedQuotationId),
         price_list_ids: selectedVersionIds,
       }),
     })
-      .then(setResult)
-      .catch((e) => setError(e.message));
+      .then((res) => {
+        if (!controller.signal.aborted) setResult(res);
+      })
+      .catch((e) => {
+        if (e?.name !== 'AbortError') setError(e.message);
+      });
+    return () => controller.abort();
   }, [selectedQuotationId, selectedVersionIds]);
 
   function handleSelectQuotation(qId: string) {

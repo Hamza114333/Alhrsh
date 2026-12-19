@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FileSpreadsheet,
   Upload,
@@ -70,20 +70,14 @@ export default function PriceListsPage({ user, currencySymbol }: Props) {
 
   const canImport = hasPermission(user, 'import_pricelists');
 
-  async function loadAll() {
+  const loadReferenceData = useCallback(async (signal?: AbortSignal) => {
     try {
-      const plParams = new URLSearchParams();
-      if (brandFilter) plParams.set('brand_id', brandFilter);
-      if (productLineFilter) plParams.set('product_line_id', productLineFilter);
-      const plQuery = plParams.toString() ? `?${plParams.toString()}` : '';
-
-      const [plRes, bRes, linesRes, uRes] = await Promise.all([
-        apiFetch<{ price_lists: PriceList[] }>(`/api/pricelists${plQuery}`),
-        apiFetch<{ brands: Brand[] }>('/api/catalog/brands'),
-        apiFetch<{ product_lines: BrandProductLine[] }>('/api/catalog/product-lines'),
-        apiFetch<{ universal_products: UniversalProduct[] }>('/api/catalog/universal-products'),
+      const [bRes, linesRes, uRes] = await Promise.all([
+        apiFetch<{ brands: Brand[] }>('/api/catalog/brands', { signal }),
+        apiFetch<{ product_lines: BrandProductLine[] }>('/api/catalog/product-lines', { signal }),
+        apiFetch<{ universal_products: UniversalProduct[] }>('/api/catalog/universal-products', { signal }),
       ]);
-      setPriceLists(plRes.price_lists);
+      if (signal?.aborted) return;
       setBrands(bRes.brands);
       setProductLines(linesRes.product_lines);
       setUpcs(uRes.universal_products);
@@ -95,13 +89,53 @@ export default function PriceListsPage({ user, currencySymbol }: Props) {
         setImportProductLineId(firstLine ? String(firstLine.id) : '');
       }
     } catch (err: any) {
-      setError(err.message);
+      if (err?.name !== 'AbortError') setError(err.message);
     }
+  }, [importBrandId]);
+
+  const loadPriceLists = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const plParams = new URLSearchParams();
+      if (brandFilter) plParams.set('brand_id', brandFilter);
+      if (productLineFilter) plParams.set('product_line_id', productLineFilter);
+      const plQuery = plParams.toString() ? `?${plParams.toString()}` : '';
+      const plRes = await apiFetch<{ price_lists: PriceList[] }>(`/api/pricelists${plQuery}`, { signal });
+      if (!signal?.aborted) setPriceLists(plRes.price_lists);
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') setError(err.message);
+    }
+  }, [brandFilter, productLineFilter]);
+
+  async function loadAll() {
+    await Promise.all([loadPriceLists(), loadReferenceData()]);
   }
 
   useEffect(() => {
-    loadAll();
-  }, [brandFilter, productLineFilter]);
+    const controller = new AbortController();
+    loadReferenceData(controller.signal);
+    return () => controller.abort();
+  }, [loadReferenceData]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadPriceLists(controller.signal);
+    return () => controller.abort();
+  }, [loadPriceLists]);
+
+  const groupedBrandSections = useMemo(() => {
+    return brands
+      .filter((b) => !brandFilter || String(b.id) === brandFilter)
+      .map((brand) => {
+        const brandLines = productLines.filter(
+          (l) => l.brand_id === brand.id && (!productLineFilter || String(l.id) === productLineFilter)
+        );
+        const unassignedLists = !productLineFilter
+          ? priceLists.filter((pl) => pl.brand_id === brand.id && !pl.product_line_id)
+          : [];
+        return { brand, brandLines, unassignedLists };
+      })
+      .filter((section) => section.brandLines.length > 0 || section.unassignedLists.length > 0);
+  }, [brands, productLines, priceLists, brandFilter, productLineFilter]);
 
   async function openItemsModal(pl: PriceList) {
     try {
@@ -333,17 +367,7 @@ export default function PriceListsPage({ user, currencySymbol }: Props) {
 
       {viewMode === 'grouped' ? (
         <div className="space-y-5">
-          {brands
-            .filter((b) => !brandFilter || String(b.id) === brandFilter)
-            .map((brand) => {
-              const brandLines = productLines.filter(
-                (l) => l.brand_id === brand.id && (!productLineFilter || String(l.id) === productLineFilter)
-              );
-              const unassignedLists = !productLineFilter
-                ? priceLists.filter((pl) => pl.brand_id === brand.id && !pl.product_line_id)
-                : [];
-              if (brandLines.length === 0 && unassignedLists.length === 0) return null;
-
+          {groupedBrandSections.map(({ brand, brandLines, unassignedLists }) => {
               return (
                 <div key={brand.id} className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
                   <div className="px-5 py-3.5 bg-navy-900 text-white flex flex-wrap items-center justify-between gap-2">

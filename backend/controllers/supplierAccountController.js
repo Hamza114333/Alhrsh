@@ -431,22 +431,10 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
 
 // ==================== SUPPLIER ACCOUNTS REGISTRY ====================
 export function listSuppliers(_req, res) {
-  const db = getDb();
-  let suppliers = db
-    .prepare(
-      `SELECT sa.*, b.name AS linked_brand_name,
-         (SELECT COUNT(*) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS invoice_count,
-         (SELECT COALESCE(SUM(si.net_amount), 0) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS total_net_invoices,
-         (SELECT COALESCE(SUM(sp.amount), 0) FROM supplier_payments sp WHERE sp.supplier_id = sa.id) AS total_payments
-       FROM supplier_accounts sa
-       LEFT JOIN brands b ON b.id = sa.brand_id
-       WHERE sa.is_active = 1
-       ORDER BY sa.id ASC`
-    )
-    .all();
-  if (suppliers.length === 0) {
-    seedSupplierAccountsIfEmpty();
-    suppliers = db
+  let responseStatus = 200;
+  try {
+    const db = getDb();
+    let suppliers = db
       .prepare(
         `SELECT sa.*, b.name AS linked_brand_name,
            (SELECT COUNT(*) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS invoice_count,
@@ -458,99 +446,155 @@ export function listSuppliers(_req, res) {
          ORDER BY sa.id ASC`
       )
       .all();
+    if (suppliers.length === 0) {
+      seedSupplierAccountsIfEmpty();
+      suppliers = db
+        .prepare(
+          `SELECT sa.*, b.name AS linked_brand_name,
+             (SELECT COUNT(*) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS invoice_count,
+             (SELECT COALESCE(SUM(si.net_amount), 0) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS total_net_invoices,
+             (SELECT COALESCE(SUM(sp.amount), 0) FROM supplier_payments sp WHERE sp.supplier_id = sa.id) AS total_payments
+           FROM supplier_accounts sa
+           LEFT JOIN brands b ON b.id = sa.brand_id
+           WHERE sa.is_active = 1
+           ORDER BY sa.id ASC`
+        )
+        .all();
+    }
+    responseStatus = 200;
+    return res.status(responseStatus).json({ suppliers });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to list suppliers' });
+  } finally {
+    res.locals.statusCode = responseStatus;
   }
-  res.json({ suppliers });
 }
 
 export function createSupplier(req, res) {
-  const {
-    name,
-    code,
-    brand_id,
-    default_fixed_discount_pct,
-    eligible_categories_label,
-    non_eligible_categories_label,
-    opening_balance,
-    notes,
-  } = req.body || {};
+  let responseStatus = 201;
+  try {
+    const {
+      name,
+      code,
+      brand_id,
+      default_fixed_discount_pct,
+      eligible_categories_label,
+      non_eligible_categories_label,
+      opening_balance,
+      notes,
+    } = req.body || {};
 
-  const cleanName = String(name || '').trim();
-  const cleanCode = String(code || cleanName.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()).trim();
-  if (!cleanName || !cleanCode) {
-    return res.status(400).json({ error: 'Supplier name and code are required' });
+    const cleanName = String(name || '').trim();
+    const cleanCode = String(code || cleanName.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()).trim();
+    if (!cleanName || !cleanCode) {
+      responseStatus = 400;
+      return res.status(responseStatus).json({ error: 'Supplier name and code are required' });
+    }
+
+    const db = getDb();
+    const dup = db
+      .prepare('SELECT id FROM supplier_accounts WHERE LOWER(name) = LOWER(?) OR UPPER(code) = UPPER(?)')
+      .get(cleanName, cleanCode);
+    if (dup) {
+      responseStatus = 409;
+      return res.status(responseStatus).json({ error: 'A supplier account with this name or code already exists' });
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO supplier_accounts (
+          brand_id, code, name, default_fixed_discount_pct,
+          eligible_categories_label, non_eligible_categories_label, opening_balance, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        brand_id ? Number(brand_id) : null,
+        cleanCode,
+        cleanName,
+        Number(default_fixed_discount_pct ?? 0),
+        String(eligible_categories_label || 'uPVC & PPRC Items').trim(),
+        String(non_eligible_categories_label || 'Water Tanks, Flush Tanks, Manhole Covers, Garden Pipes, Other Items').trim(),
+        roundMoney(Number(opening_balance || 0)),
+        String(notes || '').trim()
+      );
+
+    logAudit(req.user, 'CREATE_SUPPLIER_ACCOUNT', 'supplier_account', info.lastInsertRowid, `Created supplier account ${cleanName} (${cleanCode})`);
+    responseStatus = 201;
+    return res.status(responseStatus).json({ id: Number(info.lastInsertRowid) });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to create supplier' });
+  } finally {
+    res.locals.statusCode = responseStatus;
   }
-
-  const db = getDb();
-  const dup = db
-    .prepare('SELECT id FROM supplier_accounts WHERE LOWER(name) = LOWER(?) OR UPPER(code) = UPPER(?)')
-    .get(cleanName, cleanCode);
-  if (dup) {
-    return res.status(409).json({ error: 'A supplier account with this name or code already exists' });
-  }
-
-  const info = db
-    .prepare(
-      `INSERT INTO supplier_accounts (
-        brand_id, code, name, default_fixed_discount_pct,
-        eligible_categories_label, non_eligible_categories_label, opening_balance, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      brand_id ? Number(brand_id) : null,
-      cleanCode,
-      cleanName,
-      Number(default_fixed_discount_pct ?? 0),
-      String(eligible_categories_label || 'uPVC & PPRC Items').trim(),
-      String(non_eligible_categories_label || 'Water Tanks, Flush Tanks, Manhole Covers, Garden Pipes, Other Items').trim(),
-      roundMoney(Number(opening_balance || 0)),
-      String(notes || '').trim()
-    );
-
-  logAudit(req.user, 'CREATE_SUPPLIER_ACCOUNT', 'supplier_account', info.lastInsertRowid, `Created supplier account ${cleanName} (${cleanCode})`);
-  res.status(201).json({ id: Number(info.lastInsertRowid) });
 }
 
 export function updateSupplier(req, res) {
-  const { id } = req.params;
-  const db = getDb();
-  const existing = getSupplierOr404(db, id, res);
-  if (!existing) return;
+  let responseStatus = 200;
+  try {
+    const { id } = req.params;
+    const db = getDb();
+    const existing = getSupplierOr404(db, id, res);
+    if (!existing) {
+      responseStatus = 404;
+      return;
+    }
 
-  const { name, default_fixed_discount_pct, eligible_categories_label, non_eligible_categories_label, opening_balance, notes } = req.body || {};
-  db.prepare(
-    `UPDATE supplier_accounts
-     SET name = ?, default_fixed_discount_pct = ?, eligible_categories_label = ?,
-         non_eligible_categories_label = ?, opening_balance = ?, notes = ?, updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(
-    name !== undefined ? String(name).trim() : existing.name,
-    default_fixed_discount_pct !== undefined ? Number(default_fixed_discount_pct) : existing.default_fixed_discount_pct,
-    eligible_categories_label !== undefined ? String(eligible_categories_label).trim() : existing.eligible_categories_label,
-    non_eligible_categories_label !== undefined ? String(non_eligible_categories_label).trim() : existing.non_eligible_categories_label,
-    opening_balance !== undefined ? roundMoney(Number(opening_balance)) : existing.opening_balance,
-    notes !== undefined ? String(notes).trim() : existing.notes,
-    id
-  );
-  logAudit(req.user, 'UPDATE_SUPPLIER_ACCOUNT', 'supplier_account', id, `Updated supplier account ${existing.name}`);
-  res.json({ ok: true });
+    const { name, default_fixed_discount_pct, eligible_categories_label, non_eligible_categories_label, opening_balance, notes } = req.body || {};
+    db.prepare(
+      `UPDATE supplier_accounts
+       SET name = ?, default_fixed_discount_pct = ?, eligible_categories_label = ?,
+           non_eligible_categories_label = ?, opening_balance = ?, notes = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      name !== undefined ? String(name).trim() : existing.name,
+      default_fixed_discount_pct !== undefined ? Number(default_fixed_discount_pct) : existing.default_fixed_discount_pct,
+      eligible_categories_label !== undefined ? String(eligible_categories_label).trim() : existing.eligible_categories_label,
+      non_eligible_categories_label !== undefined ? String(non_eligible_categories_label).trim() : existing.non_eligible_categories_label,
+      opening_balance !== undefined ? roundMoney(Number(opening_balance)) : existing.opening_balance,
+      notes !== undefined ? String(notes).trim() : existing.notes,
+      id
+    );
+    logAudit(req.user, 'UPDATE_SUPPLIER_ACCOUNT', 'supplier_account', id, `Updated supplier account ${existing.name}`);
+    responseStatus = 200;
+    return res.status(responseStatus).json({ ok: true });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to update supplier' });
+  } finally {
+    res.locals.statusCode = responseStatus;
+  }
 }
 
 // ==================== DASHBOARD OVERVIEW ====================
 export function getSupplierDashboard(req, res) {
-  const { id } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 200;
+  try {
+    const { id } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  const { preset = 'all_time', date_from = '', date_to = '' } = req.query;
-  const bounds = resolveDateBounds(String(preset), String(date_from), String(date_to));
-  const summary = computeSupplierFinancials(db, supplier, bounds);
+    const { preset = 'all_time', date_from = '', date_to = '' } = req.query;
+    const bounds = resolveDateBounds(String(preset), String(date_from), String(date_to));
+    const summary = computeSupplierFinancials(db, supplier, bounds);
 
-  res.json({
-    supplier,
-    filter: { preset: String(preset), ...bounds },
-    ...summary,
-  });
+    responseStatus = 200;
+    return res.status(responseStatus).json({
+      supplier,
+      filter: { preset: String(preset), ...bounds },
+      ...summary,
+    });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to load supplier dashboard' });
+  } finally {
+    res.locals.statusCode = responseStatus;
+  }
 }
 
 // ==================== SUPPLIER INVOICES ====================
@@ -654,72 +698,188 @@ function normalizeInvoicePayload(body) {
 }
 
 export function listInvoices(req, res) {
-  const { id } = req.params;
-  const { q = '', delivery_method = '', verification = '', date_from = '', date_to = '' } = req.query;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 200;
+  try {
+    const { id } = req.params;
+    const { q = '', delivery_method = '', verification = '', date_from = '', date_to = '' } = req.query;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  let sql = 'SELECT * FROM supplier_invoices WHERE supplier_id = ?';
-  const params = [supplier.id];
-  if (q && String(q).trim()) {
-    const cleanQ = `%${String(q).trim().toLowerCase()}%`;
-    sql += ' AND (LOWER(invoice_number) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(other_items_subtype) LIKE ?)';
-    params.push(cleanQ, cleanQ, cleanQ);
-  }
-  if (delivery_method && delivery_method !== 'All') {
-    sql += ' AND delivery_method = ?';
-    params.push(delivery_method);
-  }
-  if (verification === 'verified') {
-    sql += ' AND ledger_matched = 1';
-  } else if (verification === 'pending') {
-    sql += ' AND ledger_matched = 0';
-  }
-  if (date_from) {
-    sql += ' AND invoice_date >= ?';
-    params.push(String(date_from).slice(0, 10));
-  }
-  if (date_to) {
-    sql += ' AND invoice_date <= ?';
-    params.push(String(date_to).slice(0, 10));
-  }
-  sql += ' ORDER BY invoice_date DESC, id DESC';
+    let sql = 'SELECT * FROM supplier_invoices WHERE supplier_id = ?';
+    const params = [supplier.id];
+    if (q && String(q).trim()) {
+      const cleanQ = `%${String(q).trim().toLowerCase()}%`;
+      sql += ' AND (LOWER(invoice_number) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(other_items_subtype) LIKE ?)';
+      params.push(cleanQ, cleanQ, cleanQ);
+    }
+    if (delivery_method && delivery_method !== 'All') {
+      sql += ' AND delivery_method = ?';
+      params.push(delivery_method);
+    }
+    if (verification === 'verified') {
+      sql += ' AND ledger_matched = 1';
+    } else if (verification === 'pending') {
+      sql += ' AND ledger_matched = 0';
+    }
+    if (date_from) {
+      sql += ' AND invoice_date >= ?';
+      params.push(String(date_from).slice(0, 10));
+    }
+    if (date_to) {
+      sql += ' AND invoice_date <= ?';
+      params.push(String(date_to).slice(0, 10));
+    }
+    sql += ' ORDER BY invoice_date DESC, id DESC';
 
-  res.json({ invoices: db.prepare(sql).all(...params) });
+    responseStatus = 200;
+    return res.status(responseStatus).json({ invoices: db.prepare(sql).all(...params) });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to list supplier invoices' });
+  } finally {
+    res.locals.statusCode = responseStatus;
+  }
 }
 
 export function createInvoice(req, res) {
-  const { id } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 201;
+  try {
+    const { id } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  const parsed = normalizeInvoicePayload(req.body || {});
-  if (parsed.error) return res.status(400).json({ error: parsed.error });
-  const d = parsed.data;
-  if (!d.invoice_number) return res.status(400).json({ error: 'Invoice Number is required' });
+    const parsed = normalizeInvoicePayload(req.body || {});
+    if (parsed.error) {
+      responseStatus = 400;
+      return res.status(responseStatus).json({ error: parsed.error });
+    }
+    const d = parsed.data;
+    if (!d.invoice_number) {
+      responseStatus = 400;
+      return res.status(responseStatus).json({ error: 'Invoice Number is required' });
+    }
 
-  const dup = db
-    .prepare('SELECT id FROM supplier_invoices WHERE supplier_id = ? AND LOWER(invoice_number) = LOWER(?)')
-    .get(supplier.id, d.invoice_number);
-  if (dup) {
-    return res.status(409).json({ error: `Invoice #${d.invoice_number} already exists for ${supplier.name}` });
+    const dup = db
+      .prepare('SELECT id FROM supplier_invoices WHERE supplier_id = ? AND LOWER(invoice_number) = LOWER(?)')
+      .get(supplier.id, d.invoice_number);
+    if (dup) {
+      responseStatus = 409;
+      return res.status(responseStatus).json({ error: `Invoice #${d.invoice_number} already exists for ${supplier.name}` });
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO supplier_invoices (
+          supplier_id, invoice_date, invoice_number, gross_amount, fixed_discount_pct, fixed_discount_amount, net_amount,
+          upvc_pprc_amount, upvc_pprc_discount_pct, upvc_pprc_discount_amount,
+          water_tanks_amount, water_tanks_discount_pct, water_tanks_discount_amount,
+          other_items_amount, other_items_discount_pct, other_items_discount_amount, other_items_subtype,
+          delivery_method, delivery_date, delivery_charges, delivery_notes,
+          issue_status, ledger_matched, reconciliation_status, reconciliation_notes, notes, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        supplier.id,
+        d.invoice_date,
+        d.invoice_number,
+        d.gross_amount,
+        d.fixed_discount_pct,
+        d.fixed_discount_amount,
+        d.net_amount,
+        d.upvc_pprc_amount,
+        d.upvc_pprc_discount_pct,
+        d.upvc_pprc_discount_amount,
+        d.water_tanks_amount,
+        d.water_tanks_discount_pct,
+        d.water_tanks_discount_amount,
+        d.other_items_amount,
+        d.other_items_discount_pct,
+        d.other_items_discount_amount,
+        d.other_items_subtype,
+        d.delivery_method,
+        d.delivery_date,
+        d.delivery_charges,
+        d.delivery_notes,
+        d.issue_status,
+        d.ledger_matched,
+        d.reconciliation_status,
+        d.reconciliation_notes,
+        d.notes,
+        req.user.id
+      );
+
+    logAudit(
+      req.user,
+      'CREATE_SUPPLIER_INVOICE',
+      'supplier_invoice',
+      info.lastInsertRowid,
+      `Added ${supplier.name} Invoice #${d.invoice_number} (Gross: ${d.gross_amount}, Net: ${d.net_amount})`
+    );
+    responseStatus = 201;
+    return res.status(responseStatus).json({ id: Number(info.lastInsertRowid) });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to create supplier invoice' });
+  } finally {
+    res.locals.statusCode = responseStatus;
   }
+}
 
-  const info = db
-    .prepare(
-      `INSERT INTO supplier_invoices (
-        supplier_id, invoice_date, invoice_number, gross_amount, fixed_discount_pct, fixed_discount_amount, net_amount,
-        upvc_pprc_amount, upvc_pprc_discount_pct, upvc_pprc_discount_amount,
-        water_tanks_amount, water_tanks_discount_pct, water_tanks_discount_amount,
-        other_items_amount, other_items_discount_pct, other_items_discount_amount, other_items_subtype,
-        delivery_method, delivery_date, delivery_charges, delivery_notes,
-        issue_status, ledger_matched, reconciliation_status, reconciliation_notes, notes, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      supplier.id,
+export function updateInvoice(req, res) {
+  let responseStatus = 200;
+  try {
+    const { id, invoiceId } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
+
+    const existing = db.prepare('SELECT * FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(invoiceId, supplier.id);
+    if (!existing) {
+      responseStatus = 404;
+      return res.status(responseStatus).json({ error: 'Supplier invoice not found' });
+    }
+
+    const parsed = normalizeInvoicePayload({ ...existing, ...(req.body || {}) });
+    if (parsed.error) {
+      responseStatus = 400;
+      return res.status(responseStatus).json({ error: parsed.error });
+    }
+    const d = parsed.data;
+    if (!d.invoice_number) {
+      responseStatus = 400;
+      return res.status(responseStatus).json({ error: 'Invoice Number is required' });
+    }
+
+    const dup = db
+      .prepare('SELECT id FROM supplier_invoices WHERE supplier_id = ? AND LOWER(invoice_number) = LOWER(?) AND id != ?')
+      .get(supplier.id, d.invoice_number, invoiceId);
+    if (dup) {
+      responseStatus = 409;
+      return res.status(responseStatus).json({ error: `Another invoice #${d.invoice_number} already exists for ${supplier.name}` });
+    }
+
+    db.prepare(
+      `UPDATE supplier_invoices
+       SET invoice_date = ?, invoice_number = ?, gross_amount = ?, fixed_discount_pct = ?, fixed_discount_amount = ?, net_amount = ?,
+           upvc_pprc_amount = ?, upvc_pprc_discount_pct = ?, upvc_pprc_discount_amount = ?,
+           water_tanks_amount = ?, water_tanks_discount_pct = ?, water_tanks_discount_amount = ?,
+           other_items_amount = ?, other_items_discount_pct = ?, other_items_discount_amount = ?, other_items_subtype = ?,
+           delivery_method = ?, delivery_date = ?, delivery_charges = ?, delivery_notes = ?,
+           issue_status = ?, ledger_matched = ?, reconciliation_status = ?, reconciliation_notes = ?, notes = ?,
+           updated_at = datetime('now')
+       WHERE id = ? AND supplier_id = ?`
+    ).run(
       d.invoice_date,
       d.invoice_number,
       d.gross_amount,
@@ -745,238 +905,250 @@ export function createInvoice(req, res) {
       d.reconciliation_status,
       d.reconciliation_notes,
       d.notes,
-      req.user.id
+      invoiceId,
+      supplier.id
     );
 
-  logAudit(
-    req.user,
-    'CREATE_SUPPLIER_INVOICE',
-    'supplier_invoice',
-    info.lastInsertRowid,
-    `Added ${supplier.name} Invoice #${d.invoice_number} (Gross: ${d.gross_amount}, Net: ${d.net_amount})`
-  );
-  res.status(201).json({ id: Number(info.lastInsertRowid) });
-}
-
-export function updateInvoice(req, res) {
-  const { id, invoiceId } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
-
-  const existing = db.prepare('SELECT * FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(invoiceId, supplier.id);
-  if (!existing) return res.status(404).json({ error: 'Supplier invoice not found' });
-
-  const parsed = normalizeInvoicePayload({ ...existing, ...(req.body || {}) });
-  if (parsed.error) return res.status(400).json({ error: parsed.error });
-  const d = parsed.data;
-  if (!d.invoice_number) return res.status(400).json({ error: 'Invoice Number is required' });
-
-  const dup = db
-    .prepare('SELECT id FROM supplier_invoices WHERE supplier_id = ? AND LOWER(invoice_number) = LOWER(?) AND id != ?')
-    .get(supplier.id, d.invoice_number, invoiceId);
-  if (dup) {
-    return res.status(409).json({ error: `Another invoice #${d.invoice_number} already exists for ${supplier.name}` });
+    logAudit(req.user, 'UPDATE_SUPPLIER_INVOICE', 'supplier_invoice', invoiceId, `Updated ${supplier.name} Invoice #${d.invoice_number}`);
+    responseStatus = 200;
+    return res.status(responseStatus).json({ ok: true });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to update supplier invoice' });
+  } finally {
+    res.locals.statusCode = responseStatus;
   }
-
-  db.prepare(
-    `UPDATE supplier_invoices
-     SET invoice_date = ?, invoice_number = ?, gross_amount = ?, fixed_discount_pct = ?, fixed_discount_amount = ?, net_amount = ?,
-         upvc_pprc_amount = ?, upvc_pprc_discount_pct = ?, upvc_pprc_discount_amount = ?,
-         water_tanks_amount = ?, water_tanks_discount_pct = ?, water_tanks_discount_amount = ?,
-         other_items_amount = ?, other_items_discount_pct = ?, other_items_discount_amount = ?, other_items_subtype = ?,
-         delivery_method = ?, delivery_date = ?, delivery_charges = ?, delivery_notes = ?,
-         issue_status = ?, ledger_matched = ?, reconciliation_status = ?, reconciliation_notes = ?, notes = ?,
-         updated_at = datetime('now')
-     WHERE id = ? AND supplier_id = ?`
-  ).run(
-    d.invoice_date,
-    d.invoice_number,
-    d.gross_amount,
-    d.fixed_discount_pct,
-    d.fixed_discount_amount,
-    d.net_amount,
-    d.upvc_pprc_amount,
-    d.upvc_pprc_discount_pct,
-    d.upvc_pprc_discount_amount,
-    d.water_tanks_amount,
-    d.water_tanks_discount_pct,
-    d.water_tanks_discount_amount,
-    d.other_items_amount,
-    d.other_items_discount_pct,
-    d.other_items_discount_amount,
-    d.other_items_subtype,
-    d.delivery_method,
-    d.delivery_date,
-    d.delivery_charges,
-    d.delivery_notes,
-    d.issue_status,
-    d.ledger_matched,
-    d.reconciliation_status,
-    d.reconciliation_notes,
-    d.notes,
-    invoiceId,
-    supplier.id
-  );
-
-  logAudit(req.user, 'UPDATE_SUPPLIER_INVOICE', 'supplier_invoice', invoiceId, `Updated ${supplier.name} Invoice #${d.invoice_number}`);
-  res.json({ ok: true });
 }
 
 export function deleteInvoice(req, res) {
-  const { id, invoiceId } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 200;
+  try {
+    const { id, invoiceId } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  const existing = db.prepare('SELECT * FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(invoiceId, supplier.id);
-  if (!existing) return res.status(404).json({ error: 'Supplier invoice not found' });
+    const existing = db.prepare('SELECT * FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(invoiceId, supplier.id);
+    if (!existing) {
+      responseStatus = 404;
+      return res.status(responseStatus).json({ error: 'Supplier invoice not found' });
+    }
 
-  db.prepare('DELETE FROM supplier_invoices WHERE id = ? AND supplier_id = ?').run(invoiceId, supplier.id);
-  logAudit(req.user, 'DELETE_SUPPLIER_INVOICE', 'supplier_invoice', invoiceId, `Deleted ${supplier.name} Invoice #${existing.invoice_number}`);
-  res.json({ ok: true });
+    db.prepare('DELETE FROM supplier_invoices WHERE id = ? AND supplier_id = ?').run(invoiceId, supplier.id);
+    logAudit(req.user, 'DELETE_SUPPLIER_INVOICE', 'supplier_invoice', invoiceId, `Deleted ${supplier.name} Invoice #${existing.invoice_number}`);
+    responseStatus = 200;
+    return res.status(responseStatus).json({ ok: true });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to delete supplier invoice' });
+  } finally {
+    res.locals.statusCode = responseStatus;
+  }
 }
 
 // ==================== SUPPLIER PAYMENTS ====================
 export function listPayments(req, res) {
-  const { id } = req.params;
-  const { verification = '', method = '', date_from = '', date_to = '' } = req.query;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 200;
+  try {
+    const { id } = req.params;
+    const { verification = '', method = '', date_from = '', date_to = '' } = req.query;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  let sql = 'SELECT * FROM supplier_payments WHERE supplier_id = ?';
-  const params = [supplier.id];
-  if (verification === 'verified') {
-    sql += ' AND ledger_deducted = 1';
-  } else if (verification === 'pending') {
-    sql += ' AND ledger_deducted = 0';
-  }
-  if (method && method !== 'All') {
-    sql += ' AND payment_method = ?';
-    params.push(method);
-  }
-  if (date_from) {
-    sql += ' AND payment_date >= ?';
-    params.push(String(date_from).slice(0, 10));
-  }
-  if (date_to) {
-    sql += ' AND payment_date <= ?';
-    params.push(String(date_to).slice(0, 10));
-  }
-  sql += ' ORDER BY payment_date DESC, id DESC';
+    let sql = 'SELECT * FROM supplier_payments WHERE supplier_id = ?';
+    const params = [supplier.id];
+    if (verification === 'verified') {
+      sql += ' AND ledger_deducted = 1';
+    } else if (verification === 'pending') {
+      sql += ' AND ledger_deducted = 0';
+    }
+    if (method && method !== 'All') {
+      sql += ' AND payment_method = ?';
+      params.push(method);
+    }
+    if (date_from) {
+      sql += ' AND payment_date >= ?';
+      params.push(String(date_from).slice(0, 10));
+    }
+    if (date_to) {
+      sql += ' AND payment_date <= ?';
+      params.push(String(date_to).slice(0, 10));
+    }
+    sql += ' ORDER BY payment_date DESC, id DESC';
 
-  res.json({ payments: db.prepare(sql).all(...params) });
+    responseStatus = 200;
+    return res.status(responseStatus).json({ payments: db.prepare(sql).all(...params) });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to list payments' });
+  } finally {
+    res.locals.statusCode = responseStatus;
+  }
 }
 
 export function createPayment(req, res) {
-  const { id } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 201;
+  try {
+    const { id } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  const { payment_date, amount, payment_method, reference_number, notes, ledger_deducted, reconciliation_status, reconciliation_notes } =
-    req.body || {};
-  const amt = roundMoney(Number(amount || 0));
-  if (amt <= 0) return res.status(400).json({ error: 'Payment amount must be greater than 0' });
+    const { payment_date, amount, payment_method, reference_number, notes, ledger_deducted, reconciliation_status, reconciliation_notes } =
+      req.body || {};
+    const amt = roundMoney(Number(amount || 0));
+    if (amt <= 0) {
+      responseStatus = 400;
+      return res.status(responseStatus).json({ error: 'Payment amount must be greater than 0' });
+    }
 
-  const method = payment_method === 'Cash' ? 'Cash' : 'Bank Transfer';
-  const deducted = ledger_deducted ? 1 : 0;
-  const verifStatus = deducted ? 'Verified' : 'Pending Verification';
-  const validReconcil = ['Matched', 'Not Matched', 'Pending Verification', 'Disputed'];
-  const reconcil = validReconcil.includes(reconciliation_status) ? reconciliation_status : deducted ? 'Matched' : 'Pending Verification';
+    const method = payment_method === 'Cash' ? 'Cash' : 'Bank Transfer';
+    const deducted = ledger_deducted ? 1 : 0;
+    const verifStatus = deducted ? 'Verified' : 'Pending Verification';
+    const validReconcil = ['Matched', 'Not Matched', 'Pending Verification', 'Disputed'];
+    const reconcil = validReconcil.includes(reconciliation_status) ? reconciliation_status : deducted ? 'Matched' : 'Pending Verification';
 
-  const info = db
-    .prepare(
-      `INSERT INTO supplier_payments (
-        supplier_id, payment_date, amount, payment_method, reference_number, notes,
-        ledger_deducted, verification_status, reconciliation_status, reconciliation_notes, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      supplier.id,
-      String(payment_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
-      amt,
-      method,
-      String(reference_number || '').trim(),
-      String(notes || '').trim(),
-      deducted,
-      verifStatus,
-      reconcil,
-      String(reconciliation_notes || '').trim(),
-      req.user.id
-    );
+    const info = db
+      .prepare(
+        `INSERT INTO supplier_payments (
+          supplier_id, payment_date, amount, payment_method, reference_number, notes,
+          ledger_deducted, verification_status, reconciliation_status, reconciliation_notes, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        supplier.id,
+        String(payment_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+        amt,
+        method,
+        String(reference_number || '').trim(),
+        String(notes || '').trim(),
+        deducted,
+        verifStatus,
+        reconcil,
+        String(reconciliation_notes || '').trim(),
+        req.user.id
+      );
 
-  logAudit(req.user, 'CREATE_SUPPLIER_PAYMENT', 'supplier_payment', info.lastInsertRowid, `Recorded ${method} payment of ${amt} to ${supplier.name}`);
-  res.status(201).json({ id: Number(info.lastInsertRowid) });
+    logAudit(req.user, 'CREATE_SUPPLIER_PAYMENT', 'supplier_payment', info.lastInsertRowid, `Recorded ${method} payment of ${amt} to ${supplier.name}`);
+    responseStatus = 201;
+    return res.status(responseStatus).json({ id: Number(info.lastInsertRowid) });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to record payment' });
+  } finally {
+    res.locals.statusCode = responseStatus;
+  }
 }
 
 export function updatePayment(req, res) {
-  const { id, paymentId } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 200;
+  try {
+    const { id, paymentId } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  const existing = db.prepare('SELECT * FROM supplier_payments WHERE id = ? AND supplier_id = ?').get(paymentId, supplier.id);
-  if (!existing) return res.status(404).json({ error: 'Payment record not found' });
+    const existing = db.prepare('SELECT * FROM supplier_payments WHERE id = ? AND supplier_id = ?').get(paymentId, supplier.id);
+    if (!existing) {
+      responseStatus = 404;
+      return res.status(responseStatus).json({ error: 'Payment record not found' });
+    }
 
-  const b = req.body || {};
-  const amt = b.amount !== undefined ? roundMoney(Number(b.amount)) : existing.amount;
-  if (amt <= 0) return res.status(400).json({ error: 'Payment amount must be greater than 0' });
+    const b = req.body || {};
+    const amt = b.amount !== undefined ? roundMoney(Number(b.amount)) : existing.amount;
+    if (amt <= 0) {
+      responseStatus = 400;
+      return res.status(responseStatus).json({ error: 'Payment amount must be greater than 0' });
+    }
 
-  const method = b.payment_method !== undefined ? (b.payment_method === 'Cash' ? 'Cash' : 'Bank Transfer') : existing.payment_method;
-  const deducted = b.ledger_deducted !== undefined ? (b.ledger_deducted ? 1 : 0) : existing.ledger_deducted;
-  const verifStatus = deducted ? 'Verified' : 'Pending Verification';
-  const validReconcil = ['Matched', 'Not Matched', 'Pending Verification', 'Disputed'];
-  const reconcil = b.reconciliation_status && validReconcil.includes(b.reconciliation_status)
-    ? b.reconciliation_status
-    : deducted
-      ? 'Matched'
-      : 'Pending Verification';
+    const method = b.payment_method !== undefined ? (b.payment_method === 'Cash' ? 'Cash' : 'Bank Transfer') : existing.payment_method;
+    const deducted = b.ledger_deducted !== undefined ? (b.ledger_deducted ? 1 : 0) : existing.ledger_deducted;
+    const verifStatus = deducted ? 'Verified' : 'Pending Verification';
+    const validReconcil = ['Matched', 'Not Matched', 'Pending Verification', 'Disputed'];
+    const reconcil = b.reconciliation_status && validReconcil.includes(b.reconciliation_status)
+      ? b.reconciliation_status
+      : deducted
+        ? 'Matched'
+        : 'Pending Verification';
 
-  db.prepare(
-    `UPDATE supplier_payments
-     SET payment_date = ?, amount = ?, payment_method = ?, reference_number = ?, notes = ?,
-         ledger_deducted = ?, verification_status = ?, reconciliation_status = ?, reconciliation_notes = ?,
-         updated_at = datetime('now')
-     WHERE id = ? AND supplier_id = ?`
-  ).run(
-    b.payment_date !== undefined ? String(b.payment_date).slice(0, 10) : existing.payment_date,
-    amt,
-    method,
-    b.reference_number !== undefined ? String(b.reference_number).trim() : existing.reference_number,
-    b.notes !== undefined ? String(b.notes).trim() : existing.notes,
-    deducted,
-    verifStatus,
-    reconcil,
-    b.reconciliation_notes !== undefined ? String(b.reconciliation_notes).trim() : existing.reconciliation_notes,
-    paymentId,
-    supplier.id
-  );
+    db.prepare(
+      `UPDATE supplier_payments
+       SET payment_date = ?, amount = ?, payment_method = ?, reference_number = ?, notes = ?,
+           ledger_deducted = ?, verification_status = ?, reconciliation_status = ?, reconciliation_notes = ?,
+           updated_at = datetime('now')
+       WHERE id = ? AND supplier_id = ?`
+    ).run(
+      b.payment_date !== undefined ? String(b.payment_date).slice(0, 10) : existing.payment_date,
+      amt,
+      method,
+      b.reference_number !== undefined ? String(b.reference_number).trim() : existing.reference_number,
+      b.notes !== undefined ? String(b.notes).trim() : existing.notes,
+      deducted,
+      verifStatus,
+      reconcil,
+      b.reconciliation_notes !== undefined ? String(b.reconciliation_notes).trim() : existing.reconciliation_notes,
+      paymentId,
+      supplier.id
+    );
 
-  logAudit(req.user, 'UPDATE_SUPPLIER_PAYMENT', 'supplier_payment', paymentId, `Updated ${supplier.name} payment (${amt} ${method}, ${verifStatus})`);
-  res.json({ ok: true });
+    logAudit(req.user, 'UPDATE_SUPPLIER_PAYMENT', 'supplier_payment', paymentId, `Updated ${supplier.name} payment (${amt} ${method}, ${verifStatus})`);
+    responseStatus = 200;
+    return res.status(responseStatus).json({ ok: true });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to update payment' });
+  } finally {
+    res.locals.statusCode = responseStatus;
+  }
 }
 
 export function deletePayment(req, res) {
-  const { id, paymentId } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 200;
+  try {
+    const { id, paymentId } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  const existing = db.prepare('SELECT * FROM supplier_payments WHERE id = ? AND supplier_id = ?').get(paymentId, supplier.id);
-  if (!existing) return res.status(404).json({ error: 'Payment record not found' });
+    const existing = db.prepare('SELECT * FROM supplier_payments WHERE id = ? AND supplier_id = ?').get(paymentId, supplier.id);
+    if (!existing) {
+      responseStatus = 404;
+      return res.status(responseStatus).json({ error: 'Payment record not found' });
+    }
 
-  db.prepare('DELETE FROM supplier_payments WHERE id = ? AND supplier_id = ?').run(paymentId, supplier.id);
-  logAudit(
-    req.user,
-    'DELETE_SUPPLIER_PAYMENT',
-    'supplier_payment',
-    paymentId,
-    `Deleted payment of ${existing.amount} (${existing.payment_date}) from ${supplier.name}`,
-    existing
-  );
-  res.json({ ok: true });
+    db.prepare('DELETE FROM supplier_payments WHERE id = ? AND supplier_id = ?').run(paymentId, supplier.id);
+    logAudit(
+      req.user,
+      'DELETE_SUPPLIER_PAYMENT',
+      'supplier_payment',
+      paymentId,
+      `Deleted payment of ${existing.amount} (${existing.payment_date}) from ${supplier.name}`,
+      existing
+    );
+    responseStatus = 200;
+    return res.status(responseStatus).json({ ok: true });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to delete payment' });
+  } finally {
+    res.locals.statusCode = responseStatus;
+  }
 }
 
 // ==================== INCENTIVES & ADJUSTMENTS ====================
@@ -1025,108 +1197,142 @@ function syncIncentiveAccountAdjustment(db, supplierId, incentiveId, incData, us
 }
 
 export function previewEligiblePeriodSales(req, res) {
-  const { id } = req.params;
-  const { period_start = '', period_end = '' } = req.query;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 200;
+  try {
+    const { id } = req.params;
+    const { period_start = '', period_end = '' } = req.query;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  let sql = 'SELECT * FROM supplier_invoices WHERE supplier_id = ?';
-  const params = [supplier.id];
-  if (period_start) {
-    sql += ' AND invoice_date >= ?';
-    params.push(String(period_start).slice(0, 10));
-  }
-  if (period_end) {
-    sql += ' AND invoice_date <= ?';
-    params.push(String(period_end).slice(0, 10));
-  }
-  const rows = db.prepare(sql).all(...params);
-  const eligibleSales = roundMoney(rows.reduce((s, r) => s + Number(r.upvc_pprc_amount || 0), 0));
-  const fixedDiscount = roundMoney(rows.reduce((s, r) => s + computeUpvcDiscountForInvoice(r), 0));
+    let sql = 'SELECT * FROM supplier_invoices WHERE supplier_id = ?';
+    const params = [supplier.id];
+    if (period_start) {
+      sql += ' AND invoice_date >= ?';
+      params.push(String(period_start).slice(0, 10));
+    }
+    if (period_end) {
+      sql += ' AND invoice_date <= ?';
+      params.push(String(period_end).slice(0, 10));
+    }
+    const rows = db.prepare(sql).all(...params);
+    const eligibleSales = roundMoney(rows.reduce((s, r) => s + Number(r.upvc_pprc_amount || 0), 0));
+    const fixedDiscount = roundMoney(rows.reduce((s, r) => s + computeUpvcDiscountForInvoice(r), 0));
 
-  res.json({
-    invoice_count: rows.length,
-    eligible_upvc_pprc_sales: eligibleSales,
-    upvc_pprc_fixed_discount: fixedDiscount,
-  });
+    responseStatus = 200;
+    return res.status(responseStatus).json({
+      invoice_count: rows.length,
+      eligible_upvc_pprc_sales: eligibleSales,
+      upvc_pprc_fixed_discount: fixedDiscount,
+    });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to preview eligible period sales' });
+  } finally {
+    res.locals.statusCode = responseStatus;
+  }
 }
 
 export function listIncentives(req, res) {
-  const { id } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 200;
+  try {
+    const { id } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  const incentives = db
-    .prepare(
-      `SELECT si.*, inv.invoice_number AS linked_invoice_number
-       FROM supplier_incentives si
-       LEFT JOIN supplier_invoices inv ON inv.id = si.linked_invoice_id
-       WHERE si.supplier_id = ?
-       ORDER BY si.incentive_date DESC, si.id DESC`
-    )
-    .all(supplier.id);
-  const adjustments = db
-    .prepare('SELECT * FROM supplier_adjustments WHERE supplier_id = ? ORDER BY adjustment_date DESC, id DESC')
-    .all(supplier.id);
+    const incentives = db
+      .prepare(
+        `SELECT si.*, inv.invoice_number AS linked_invoice_number
+         FROM supplier_incentives si
+         LEFT JOIN supplier_invoices inv ON inv.id = si.linked_invoice_id
+         WHERE si.supplier_id = ?
+         ORDER BY si.incentive_date DESC, si.id DESC`
+      )
+      .all(supplier.id);
+    const adjustments = db
+      .prepare('SELECT * FROM supplier_adjustments WHERE supplier_id = ? ORDER BY adjustment_date DESC, id DESC')
+      .all(supplier.id);
 
-  res.json({ incentives, adjustments });
+    responseStatus = 200;
+    return res.status(responseStatus).json({ incentives, adjustments });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to list incentives' });
+  } finally {
+    res.locals.statusCode = responseStatus;
+  }
 }
 
 export function createIncentive(req, res) {
-  const { id } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
-
-  const b = req.body || {};
-  const amt = roundMoney(Number(b.amount || 0));
-  if (amt <= 0) return res.status(400).json({ error: 'Incentive amount must be greater than 0' });
-
-  const periodType = ['Month', 'Quarter', 'Year'].includes(b.period_type) ? b.period_type : 'Month';
-  const status = ['Received', 'Pending', 'Adjusted in Account'].includes(b.status) ? b.status : 'Pending';
-  const periodStart = b.period_start ? String(b.period_start).slice(0, 10) : '';
-  const periodEnd = b.period_end ? String(b.period_end).slice(0, 10) : '';
-
-  let eligibleSnapshot = roundMoney(Number(b.eligible_sales_snapshot || 0));
-  if (eligibleSnapshot === 0 && (periodStart || periodEnd || b.linked_invoice_id)) {
-    if (b.linked_invoice_id) {
-      const inv = db.prepare('SELECT upvc_pprc_amount FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(b.linked_invoice_id, supplier.id);
-      eligibleSnapshot = roundMoney(Number(inv?.upvc_pprc_amount || 0));
-    } else {
-      let sql = 'SELECT COALESCE(SUM(upvc_pprc_amount), 0) AS s FROM supplier_invoices WHERE supplier_id = ?';
-      const p = [supplier.id];
-      if (periodStart) {
-        sql += ' AND invoice_date >= ?';
-        p.push(periodStart);
-      }
-      if (periodEnd) {
-        sql += ' AND invoice_date <= ?';
-        p.push(periodEnd);
-      }
-      eligibleSnapshot = roundMoney(Number(db.prepare(sql).get(...p).s || 0));
-    }
-  }
-
-  const incData = {
-    incentive_date: String(b.incentive_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
-    period_type: periodType,
-    period_label: String(b.period_label || periodType).trim(),
-    period_start: periodStart,
-    period_end: periodEnd,
-    eligible_sales_snapshot: eligibleSnapshot,
-    amount: amt,
-    reference_number: String(b.reference_number || '').trim(),
-    status,
-    linked_invoice_id: b.linked_invoice_id ? Number(b.linked_invoice_id) : null,
-    reconciliation_matched: b.reconciliation_matched ? 1 : status === 'Received' || status === 'Adjusted in Account' ? 1 : 0,
-    reconciliation_notes: String(b.reconciliation_notes || '').trim(),
-    notes: String(b.notes || '').trim(),
-  };
-
-  db.exec('BEGIN');
+  let responseStatus = 201;
+  let inTx = false;
+  let db = null;
   try {
+    const { id } = req.params;
+    db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
+
+    const b = req.body || {};
+    const amt = roundMoney(Number(b.amount || 0));
+    if (amt <= 0) {
+      responseStatus = 400;
+      return res.status(responseStatus).json({ error: 'Incentive amount must be greater than 0' });
+    }
+
+    const periodType = ['Month', 'Quarter', 'Year'].includes(b.period_type) ? b.period_type : 'Month';
+    const status = ['Received', 'Pending', 'Adjusted in Account'].includes(b.status) ? b.status : 'Pending';
+    const periodStart = b.period_start ? String(b.period_start).slice(0, 10) : '';
+    const periodEnd = b.period_end ? String(b.period_end).slice(0, 10) : '';
+
+    let eligibleSnapshot = roundMoney(Number(b.eligible_sales_snapshot || 0));
+    if (eligibleSnapshot === 0 && (periodStart || periodEnd || b.linked_invoice_id)) {
+      if (b.linked_invoice_id) {
+        const inv = db.prepare('SELECT upvc_pprc_amount FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(b.linked_invoice_id, supplier.id);
+        eligibleSnapshot = roundMoney(Number(inv?.upvc_pprc_amount || 0));
+      } else {
+        let sql = 'SELECT COALESCE(SUM(upvc_pprc_amount), 0) AS s FROM supplier_invoices WHERE supplier_id = ?';
+        const p = [supplier.id];
+        if (periodStart) {
+          sql += ' AND invoice_date >= ?';
+          p.push(periodStart);
+        }
+        if (periodEnd) {
+          sql += ' AND invoice_date <= ?';
+          p.push(periodEnd);
+        }
+        eligibleSnapshot = roundMoney(Number(db.prepare(sql).get(...p).s || 0));
+      }
+    }
+
+    const incData = {
+      incentive_date: String(b.incentive_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+      period_type: periodType,
+      period_label: String(b.period_label || periodType).trim(),
+      period_start: periodStart,
+      period_end: periodEnd,
+      eligible_sales_snapshot: eligibleSnapshot,
+      amount: amt,
+      reference_number: String(b.reference_number || '').trim(),
+      status,
+      linked_invoice_id: b.linked_invoice_id ? Number(b.linked_invoice_id) : null,
+      reconciliation_matched: b.reconciliation_matched ? 1 : status === 'Received' || status === 'Adjusted in Account' ? 1 : 0,
+      reconciliation_notes: String(b.reconciliation_notes || '').trim(),
+      notes: String(b.notes || '').trim(),
+    };
+
+    db.exec('BEGIN');
+    inTx = true;
     const info = db
       .prepare(
         `INSERT INTO supplier_incentives (
@@ -1157,45 +1363,65 @@ export function createIncentive(req, res) {
     syncIncentiveAccountAdjustment(db, supplier.id, incId, incData, req.user.id);
     logAudit(req.user, 'CREATE_SUPPLIER_INCENTIVE', 'supplier_incentive', incId, `Recorded ${supplier.name} incentive ${amt} (${status})`);
     db.exec('COMMIT');
-    res.status(201).json({ id: incId });
+    inTx = false;
+    responseStatus = 201;
+    return res.status(responseStatus).json({ id: incId });
   } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+    if (inTx && db) {
+      try { db.exec('ROLLBACK'); } catch {}
+    }
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to record incentive' });
+  } finally {
+    res.locals.statusCode = responseStatus;
   }
 }
 
 export function updateIncentive(req, res) {
-  const { id, incentiveId } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
-
-  const existing = db.prepare('SELECT * FROM supplier_incentives WHERE id = ? AND supplier_id = ?').get(incentiveId, supplier.id);
-  if (!existing) return res.status(404).json({ error: 'Incentive record not found' });
-
-  const b = req.body || {};
-  const amt = b.amount !== undefined ? roundMoney(Number(b.amount)) : existing.amount;
-  if (amt <= 0) return res.status(400).json({ error: 'Incentive amount must be greater than 0' });
-
-  const incData = {
-    incentive_date: b.incentive_date !== undefined ? String(b.incentive_date).slice(0, 10) : existing.incentive_date,
-    period_type: ['Month', 'Quarter', 'Year'].includes(b.period_type) ? b.period_type : existing.period_type,
-    period_label: b.period_label !== undefined ? String(b.period_label).trim() : existing.period_label,
-    period_start: b.period_start !== undefined ? String(b.period_start).slice(0, 10) : existing.period_start,
-    period_end: b.period_end !== undefined ? String(b.period_end).slice(0, 10) : existing.period_end,
-    eligible_sales_snapshot:
-      b.eligible_sales_snapshot !== undefined ? roundMoney(Number(b.eligible_sales_snapshot)) : existing.eligible_sales_snapshot,
-    amount: amt,
-    reference_number: b.reference_number !== undefined ? String(b.reference_number).trim() : existing.reference_number,
-    status: ['Received', 'Pending', 'Adjusted in Account'].includes(b.status) ? b.status : existing.status,
-    linked_invoice_id: b.linked_invoice_id !== undefined ? (b.linked_invoice_id ? Number(b.linked_invoice_id) : null) : existing.linked_invoice_id,
-    reconciliation_matched: b.reconciliation_matched !== undefined ? (b.reconciliation_matched ? 1 : 0) : existing.reconciliation_matched,
-    reconciliation_notes: b.reconciliation_notes !== undefined ? String(b.reconciliation_notes).trim() : existing.reconciliation_notes,
-    notes: b.notes !== undefined ? String(b.notes).trim() : existing.notes,
-  };
-
-  db.exec('BEGIN');
+  let responseStatus = 200;
+  let inTx = false;
+  let db = null;
   try {
+    const { id, incentiveId } = req.params;
+    db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
+
+    const existing = db.prepare('SELECT * FROM supplier_incentives WHERE id = ? AND supplier_id = ?').get(incentiveId, supplier.id);
+    if (!existing) {
+      responseStatus = 404;
+      return res.status(responseStatus).json({ error: 'Incentive record not found' });
+    }
+
+    const b = req.body || {};
+    const amt = b.amount !== undefined ? roundMoney(Number(b.amount)) : existing.amount;
+    if (amt <= 0) {
+      responseStatus = 400;
+      return res.status(responseStatus).json({ error: 'Incentive amount must be greater than 0' });
+    }
+
+    const incData = {
+      incentive_date: b.incentive_date !== undefined ? String(b.incentive_date).slice(0, 10) : existing.incentive_date,
+      period_type: ['Month', 'Quarter', 'Year'].includes(b.period_type) ? b.period_type : existing.period_type,
+      period_label: b.period_label !== undefined ? String(b.period_label).trim() : existing.period_label,
+      period_start: b.period_start !== undefined ? String(b.period_start).slice(0, 10) : existing.period_start,
+      period_end: b.period_end !== undefined ? String(b.period_end).slice(0, 10) : existing.period_end,
+      eligible_sales_snapshot:
+        b.eligible_sales_snapshot !== undefined ? roundMoney(Number(b.eligible_sales_snapshot)) : existing.eligible_sales_snapshot,
+      amount: amt,
+      reference_number: b.reference_number !== undefined ? String(b.reference_number).trim() : existing.reference_number,
+      status: ['Received', 'Pending', 'Adjusted in Account'].includes(b.status) ? b.status : existing.status,
+      linked_invoice_id: b.linked_invoice_id !== undefined ? (b.linked_invoice_id ? Number(b.linked_invoice_id) : null) : existing.linked_invoice_id,
+      reconciliation_matched: b.reconciliation_matched !== undefined ? (b.reconciliation_matched ? 1 : 0) : existing.reconciliation_matched,
+      reconciliation_notes: b.reconciliation_notes !== undefined ? String(b.reconciliation_notes).trim() : existing.reconciliation_notes,
+      notes: b.notes !== undefined ? String(b.notes).trim() : existing.notes,
+    };
+
+    db.exec('BEGIN');
+    inTx = true;
     db.prepare(
       `UPDATE supplier_incentives
        SET incentive_date = ?, period_type = ?, period_label = ?, period_start = ?, period_end = ?,
@@ -1223,129 +1449,203 @@ export function updateIncentive(req, res) {
     syncIncentiveAccountAdjustment(db, supplier.id, Number(incentiveId), incData, req.user.id);
     logAudit(req.user, 'UPDATE_SUPPLIER_INCENTIVE', 'supplier_incentive', incentiveId, `Updated ${supplier.name} incentive (${incData.status})`);
     db.exec('COMMIT');
-    res.json({ ok: true });
+    inTx = false;
+    responseStatus = 200;
+    return res.status(responseStatus).json({ ok: true });
   } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+    if (inTx && db) {
+      try { db.exec('ROLLBACK'); } catch {}
+    }
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to update incentive' });
+  } finally {
+    res.locals.statusCode = responseStatus;
   }
 }
 
 export function deleteIncentive(req, res) {
-  const { id, incentiveId } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
-
-  const existing = db.prepare('SELECT * FROM supplier_incentives WHERE id = ? AND supplier_id = ?').get(incentiveId, supplier.id);
-  if (!existing) return res.status(404).json({ error: 'Incentive record not found' });
-
-  db.exec('BEGIN');
+  let responseStatus = 200;
+  let inTx = false;
+  let db = null;
   try {
+    const { id, incentiveId } = req.params;
+    db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
+
+    const existing = db.prepare('SELECT * FROM supplier_incentives WHERE id = ? AND supplier_id = ?').get(incentiveId, supplier.id);
+    if (!existing) {
+      responseStatus = 404;
+      return res.status(responseStatus).json({ error: 'Incentive record not found' });
+    }
+
+    db.exec('BEGIN');
+    inTx = true;
     db.prepare('DELETE FROM supplier_adjustments WHERE incentive_id = ?').run(incentiveId);
     db.prepare('DELETE FROM supplier_incentives WHERE id = ? AND supplier_id = ?').run(incentiveId, supplier.id);
     logAudit(req.user, 'DELETE_SUPPLIER_INCENTIVE', 'supplier_incentive', incentiveId, `Deleted ${supplier.name} incentive ${existing.amount}`);
     db.exec('COMMIT');
-    res.json({ ok: true });
+    inTx = false;
+    responseStatus = 200;
+    return res.status(responseStatus).json({ ok: true });
   } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+    if (inTx && db) {
+      try { db.exec('ROLLBACK'); } catch {}
+    }
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to delete incentive' });
+  } finally {
+    res.locals.statusCode = responseStatus;
   }
 }
 
 // Explicit Account Adjustment Entry (separate from automatic incentive payouts)
 export function createAdjustment(req, res) {
-  const { id } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 201;
+  try {
+    const { id } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  const { adjustment_date, adjustment_type, amount, reference_number, description, notes } = req.body || {};
-  const amt = roundMoney(Number(amount || 0));
-  if (amt <= 0 || !description) {
-    return res.status(400).json({ error: 'Adjustment amount (> 0) and description are required' });
+    const { adjustment_date, adjustment_type, amount, reference_number, description, notes } = req.body || {};
+    const amt = roundMoney(Number(amount || 0));
+    if (amt <= 0 || !description) {
+      responseStatus = 400;
+      return res.status(responseStatus).json({ error: 'Adjustment amount (> 0) and description are required' });
+    }
+    const type = adjustment_type === 'Debit' ? 'Debit' : 'Credit';
+
+    const info = db
+      .prepare(
+        `INSERT INTO supplier_adjustments (
+          supplier_id, adjustment_date, adjustment_type, amount, reference_number, description, notes, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        supplier.id,
+        String(adjustment_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+        type,
+        amt,
+        String(reference_number || '').trim(),
+        String(description).trim(),
+        String(notes || '').trim(),
+        req.user.id
+      );
+
+    logAudit(req.user, 'CREATE_SUPPLIER_ADJUSTMENT', 'supplier_adjustment', info.lastInsertRowid, `${supplier.name} ${type} adjustment of ${amt}: ${description}`);
+    responseStatus = 201;
+    return res.status(responseStatus).json({ id: Number(info.lastInsertRowid) });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to create adjustment' });
+  } finally {
+    res.locals.statusCode = responseStatus;
   }
-  const type = adjustment_type === 'Debit' ? 'Debit' : 'Credit';
-
-  const info = db
-    .prepare(
-      `INSERT INTO supplier_adjustments (
-        supplier_id, adjustment_date, adjustment_type, amount, reference_number, description, notes, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      supplier.id,
-      String(adjustment_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
-      type,
-      amt,
-      String(reference_number || '').trim(),
-      String(description).trim(),
-      String(notes || '').trim(),
-      req.user.id
-    );
-
-  logAudit(req.user, 'CREATE_SUPPLIER_ADJUSTMENT', 'supplier_adjustment', info.lastInsertRowid, `${supplier.name} ${type} adjustment of ${amt}: ${description}`);
-  res.status(201).json({ id: Number(info.lastInsertRowid) });
 }
 
 export function deleteAdjustment(req, res) {
-  const { id, adjustmentId } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 200;
+  try {
+    const { id, adjustmentId } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  const existing = db.prepare('SELECT * FROM supplier_adjustments WHERE id = ? AND supplier_id = ?').get(adjustmentId, supplier.id);
-  if (!existing) return res.status(404).json({ error: 'Adjustment not found' });
+    const existing = db.prepare('SELECT * FROM supplier_adjustments WHERE id = ? AND supplier_id = ?').get(adjustmentId, supplier.id);
+    if (!existing) {
+      responseStatus = 404;
+      return res.status(responseStatus).json({ error: 'Adjustment not found' });
+    }
 
-  db.prepare('DELETE FROM supplier_adjustments WHERE id = ? AND supplier_id = ?').run(adjustmentId, supplier.id);
-  logAudit(req.user, 'DELETE_SUPPLIER_ADJUSTMENT', 'supplier_adjustment', adjustmentId, `Deleted ${supplier.name} adjustment ${existing.amount}`);
-  res.json({ ok: true });
+    db.prepare('DELETE FROM supplier_adjustments WHERE id = ? AND supplier_id = ?').run(adjustmentId, supplier.id);
+    logAudit(req.user, 'DELETE_SUPPLIER_ADJUSTMENT', 'supplier_adjustment', adjustmentId, `Deleted ${supplier.name} adjustment ${existing.amount}`);
+    responseStatus = 200;
+    return res.status(responseStatus).json({ ok: true });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to delete adjustment' });
+  } finally {
+    res.locals.statusCode = responseStatus;
+  }
 }
 
 // ==================== LEDGER & RECONCILIATION ====================
 export function updateReconciliationItem(req, res) {
-  const { id } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 200;
+  try {
+    const { id } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  const { item_type, item_id, verified, reconciliation_status, reconciliation_notes } = req.body || {};
-  const validStatuses = ['Matched', 'Not Matched', 'Pending Verification', 'Disputed'];
-  const statusVal = validStatuses.includes(reconciliation_status) ? reconciliation_status : verified ? 'Matched' : 'Pending Verification';
-  const notesVal = reconciliation_notes !== undefined ? String(reconciliation_notes).trim() : null;
+    const { item_type, item_id, verified, reconciliation_status, reconciliation_notes } = req.body || {};
+    const validStatuses = ['Matched', 'Not Matched', 'Pending Verification', 'Disputed'];
+    const statusVal = validStatuses.includes(reconciliation_status) ? reconciliation_status : verified ? 'Matched' : 'Pending Verification';
+    const notesVal = reconciliation_notes !== undefined ? String(reconciliation_notes).trim() : null;
 
-  if (item_type === 'invoice') {
-    const cur = db.prepare('SELECT * FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(item_id, supplier.id);
-    if (!cur) return res.status(404).json({ error: 'Invoice not found' });
-    const nextMatched = verified !== undefined ? (verified ? 1 : 0) : statusVal === 'Matched' ? 1 : 0;
-    db.prepare(
-      `UPDATE supplier_invoices SET ledger_matched = ?, reconciliation_status = ?, reconciliation_notes = ?, updated_at = datetime('now') WHERE id = ?`
-    ).run(nextMatched, statusVal, notesVal !== null ? notesVal : cur.reconciliation_notes, item_id);
-  } else if (item_type === 'payment') {
-    const cur = db.prepare('SELECT * FROM supplier_payments WHERE id = ? AND supplier_id = ?').get(item_id, supplier.id);
-    if (!cur) return res.status(404).json({ error: 'Payment not found' });
-    const nextDeducted = verified !== undefined ? (verified ? 1 : 0) : statusVal === 'Matched' ? 1 : 0;
-    db.prepare(
-      `UPDATE supplier_payments SET ledger_deducted = ?, verification_status = ?, reconciliation_status = ?, reconciliation_notes = ?, updated_at = datetime('now') WHERE id = ?`
-    ).run(
-      nextDeducted,
-      nextDeducted ? 'Verified' : 'Pending Verification',
-      statusVal,
-      notesVal !== null ? notesVal : cur.reconciliation_notes,
-      item_id
-    );
-  } else if (item_type === 'incentive') {
-    const cur = db.prepare('SELECT * FROM supplier_incentives WHERE id = ? AND supplier_id = ?').get(item_id, supplier.id);
-    if (!cur) return res.status(404).json({ error: 'Incentive not found' });
-    const nextMatched = verified !== undefined ? (verified ? 1 : 0) : statusVal === 'Matched' ? 1 : 0;
-    db.prepare(
-      `UPDATE supplier_incentives SET reconciliation_matched = ?, reconciliation_notes = ?, updated_at = datetime('now') WHERE id = ?`
-    ).run(nextMatched, notesVal !== null ? notesVal : cur.reconciliation_notes, item_id);
-  } else {
-    return res.status(400).json({ error: 'item_type must be invoice, payment, or incentive' });
+    if (item_type === 'invoice') {
+      const cur = db.prepare('SELECT * FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(item_id, supplier.id);
+      if (!cur) {
+        responseStatus = 404;
+        return res.status(responseStatus).json({ error: 'Invoice not found' });
+      }
+      const nextMatched = verified !== undefined ? (verified ? 1 : 0) : statusVal === 'Matched' ? 1 : 0;
+      db.prepare(
+        `UPDATE supplier_invoices SET ledger_matched = ?, reconciliation_status = ?, reconciliation_notes = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(nextMatched, statusVal, notesVal !== null ? notesVal : cur.reconciliation_notes, item_id);
+    } else if (item_type === 'payment') {
+      const cur = db.prepare('SELECT * FROM supplier_payments WHERE id = ? AND supplier_id = ?').get(item_id, supplier.id);
+      if (!cur) {
+        responseStatus = 404;
+        return res.status(responseStatus).json({ error: 'Payment not found' });
+      }
+      const nextDeducted = verified !== undefined ? (verified ? 1 : 0) : statusVal === 'Matched' ? 1 : 0;
+      db.prepare(
+        `UPDATE supplier_payments SET ledger_deducted = ?, verification_status = ?, reconciliation_status = ?, reconciliation_notes = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(
+        nextDeducted,
+        nextDeducted ? 'Verified' : 'Pending Verification',
+        statusVal,
+        notesVal !== null ? notesVal : cur.reconciliation_notes,
+        item_id
+      );
+    } else if (item_type === 'incentive') {
+      const cur = db.prepare('SELECT * FROM supplier_incentives WHERE id = ? AND supplier_id = ?').get(item_id, supplier.id);
+      if (!cur) {
+        responseStatus = 404;
+        return res.status(responseStatus).json({ error: 'Incentive not found' });
+      }
+      const nextMatched = verified !== undefined ? (verified ? 1 : 0) : statusVal === 'Matched' ? 1 : 0;
+      db.prepare(
+        `UPDATE supplier_incentives SET reconciliation_matched = ?, reconciliation_notes = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(nextMatched, notesVal !== null ? notesVal : cur.reconciliation_notes, item_id);
+    } else {
+      responseStatus = 400;
+      return res.status(responseStatus).json({ error: 'item_type must be invoice, payment, or incentive' });
+    }
+
+    logAudit(req.user, 'RECONCILE_SUPPLIER_ITEM', `supplier_${item_type}`, item_id, `Reconciled ${item_type} #${item_id} (${statusVal})`);
+    responseStatus = 200;
+    return res.status(responseStatus).json({ ok: true });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to update reconciliation item' });
+  } finally {
+    res.locals.statusCode = responseStatus;
   }
-
-  logAudit(req.user, 'RECONCILE_SUPPLIER_ITEM', `supplier_${item_type}`, item_id, `Reconciled ${item_type} #${item_id} (${statusVal})`);
-  res.json({ ok: true });
 }
 
 // ==================== 11 SUPPLIER REPORTS + EXCEL EXPORT ====================
@@ -1598,29 +1898,45 @@ function buildSupplierReport(db, supplier, reportType, bounds) {
 }
 
 export async function getSupplierReport(req, res) {
-  const { id, reportType } = req.params;
-  const db = getDb();
-  const supplier = getSupplierOr404(db, id, res);
-  if (!supplier) return;
+  let responseStatus = 200;
+  try {
+    const { id, reportType } = req.params;
+    const db = getDb();
+    const supplier = getSupplierOr404(db, id, res);
+    if (!supplier) {
+      responseStatus = 404;
+      return;
+    }
 
-  const { preset = 'all_time', date_from = '', date_to = '', format = 'json' } = req.query;
-  const bounds = resolveDateBounds(String(preset), String(date_from), String(date_to));
-  const report = buildSupplierReport(db, supplier, reportType, bounds);
-  if (!report) return res.status(404).json({ error: 'Unknown supplier report type' });
+    const { preset = 'all_time', date_from = '', date_to = '', format = 'json' } = req.query;
+    const bounds = resolveDateBounds(String(preset), String(date_from), String(date_to));
+    const report = buildSupplierReport(db, supplier, reportType, bounds);
+    if (!report) {
+      responseStatus = 404;
+      return res.status(responseStatus).json({ error: 'Unknown supplier report type' });
+    }
 
-  if (format === 'excel') {
-    const XLSX = await getXlsx();
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(report.rows.length ? report.rows : [{ Message: 'No records found' }]);
-    XLSX.utils.book_append_sheet(wb, ws, 'Report');
-    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${supplier.code}_${reportType}_${new Date().toISOString().slice(0, 10)}.xlsx"`
-    );
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return res.send(buf);
+    if (format === 'excel') {
+      const XLSX = await getXlsx();
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(report.rows.length ? report.rows : [{ Message: 'No records found' }]);
+      XLSX.utils.book_append_sheet(wb, ws, 'Report');
+      const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${supplier.code}_${reportType}_${new Date().toISOString().slice(0, 10)}.xlsx"`
+      );
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      responseStatus = 200;
+      return res.status(responseStatus).send(buf);
+    }
+
+    responseStatus = 200;
+    return res.status(responseStatus).json({ ...report, supplier_name: supplier.name, filter: { preset: String(preset), ...bounds } });
+  } catch (err) {
+    responseStatus = 500;
+    return res.status(responseStatus).json({ error: err?.message || 'Failed to generate supplier report' });
+  } finally {
+    res.locals.statusCode = responseStatus;
   }
-
-  res.json({ ...report, supplier_name: supplier.name, filter: { preset: String(preset), ...bounds } });
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Award,
   BarChart3,
@@ -122,95 +122,117 @@ export default function SupplierAccountPage({ company }: Props) {
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
 
-  const activeSupplier = suppliers.find((s) => s.id === selectedSupplierId) || null;
+  const activeSupplier = useMemo(
+    () => suppliers.find((s) => s.id === selectedSupplierId) || null,
+    [suppliers, selectedSupplierId]
+  );
 
-  async function loadSuppliers(preferredId?: number) {
+  const loadSuppliers = useCallback(async (preferredId?: number, signal?: AbortSignal) => {
     setSuppliersLoading(true);
     setError('');
     try {
-      const res = await apiFetch<{ suppliers: SupplierAccount[] }>('/api/suppliers');
+      const res = await apiFetch<{ suppliers: SupplierAccount[] }>('/api/suppliers', { signal });
+      if (signal?.aborted) return;
       const list = Array.isArray(res?.suppliers) ? res.suppliers : [];
       setSuppliers(list);
       if (preferredId && list.some((s) => s.id === preferredId)) {
         setSelectedSupplierId(preferredId);
-      } else if (list.length > 0 && (!selectedSupplierId || !list.some((s) => s.id === selectedSupplierId))) {
-        setSelectedSupplierId(list[0].id);
+      } else if (list.length > 0) {
+        setSelectedSupplierId((prev) => (prev && list.some((s) => s.id === prev) ? prev : list[0].id));
       }
     } catch (e: any) {
-      setError(e?.message || 'Failed to load supplier accounts');
+      if (e?.name !== 'AbortError') setError(e?.message || 'Failed to load supplier accounts');
     } finally {
-      setSuppliersLoading(false);
+      if (!signal?.aborted) setSuppliersLoading(false);
     }
-  }
+  }, []);
 
-  function buildFilterQs() {
+  const filterQs = useMemo(() => {
     const qs = new URLSearchParams({ preset });
     if (preset === 'custom') {
       if (customFrom) qs.set('date_from', customFrom);
       if (customTo) qs.set('date_to', customTo);
     }
     return qs.toString();
+  }, [preset, customFrom, customTo]);
+
+  function buildFilterQs() {
+    return filterQs;
   }
 
-  async function refreshSupplierData(sId = selectedSupplierId) {
-    if (!sId) return;
-    setLoading(true);
-    setError('');
-    try {
-      const qs = buildFilterQs();
-      const invQs = new URLSearchParams();
-      if (invSearch.trim()) invQs.set('q', invSearch.trim());
-      if (invDeliveryFilter !== 'All') invQs.set('delivery_method', invDeliveryFilter);
-      if (invVerifFilter !== 'All') invQs.set('verification', invVerifFilter);
+  const refreshSupplierData = useCallback(
+    async (sId = selectedSupplierId, signal?: AbortSignal) => {
+      if (!sId) return;
+      setLoading(true);
+      setError('');
+      try {
+        const invQs = new URLSearchParams();
+        if (invSearch.trim()) invQs.set('q', invSearch.trim());
+        if (invDeliveryFilter !== 'All') invQs.set('delivery_method', invDeliveryFilter);
+        if (invVerifFilter !== 'All') invQs.set('verification', invVerifFilter);
 
-      const payQs = new URLSearchParams();
-      if (payMethodFilter !== 'All') payQs.set('method', payMethodFilter);
-      if (payVerifFilter !== 'All') payQs.set('verification', payVerifFilter);
+        const payQs = new URLSearchParams();
+        if (payMethodFilter !== 'All') payQs.set('method', payMethodFilter);
+        if (payVerifFilter !== 'All') payQs.set('verification', payVerifFilter);
 
-      const [dRes, iRes, pRes, incRes] = await Promise.all([
-        apiFetch<any>(`/api/suppliers/${sId}/dashboard?${qs}`),
-        apiFetch<{ invoices: SupplierInvoice[] }>(`/api/suppliers/${sId}/invoices?${invQs.toString()}`),
-        apiFetch<{ payments: SupplierPayment[] }>(`/api/suppliers/${sId}/payments?${payQs.toString()}`),
-        apiFetch<{ incentives: SupplierIncentive[]; adjustments: SupplierAdjustment[] }>(`/api/suppliers/${sId}/incentives`),
-      ]);
-      setDash(dRes);
-      setInvoices(iRes.invoices);
-      setPayments(pRes.payments);
-      setIncentives(incRes.incentives);
-      setAdjustments(incRes.adjustments);
-    } catch (e: any) {
-      setError(e.message || 'Failed to load supplier account data');
-    } finally {
-      setLoading(false);
-    }
-  }
+        const [dRes, iRes, pRes, incRes] = await Promise.all([
+          apiFetch<any>(`/api/suppliers/${sId}/dashboard?${filterQs}`, { signal }),
+          apiFetch<{ invoices: SupplierInvoice[] }>(`/api/suppliers/${sId}/invoices?${invQs.toString()}`, { signal }),
+          apiFetch<{ payments: SupplierPayment[] }>(`/api/suppliers/${sId}/payments?${payQs.toString()}`, { signal }),
+          apiFetch<{ incentives: SupplierIncentive[]; adjustments: SupplierAdjustment[] }>(`/api/suppliers/${sId}/incentives`, { signal }),
+        ]);
+        if (signal?.aborted) return;
+        setDash(dRes);
+        setInvoices(iRes.invoices);
+        setPayments(pRes.payments);
+        setIncentives(incRes.incentives);
+        setAdjustments(incRes.adjustments);
+      } catch (e: any) {
+        if (e?.name !== 'AbortError') setError(e.message || 'Failed to load supplier account data');
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [selectedSupplierId, filterQs, invSearch, invDeliveryFilter, invVerifFilter, payMethodFilter, payVerifFilter]
+  );
 
-  async function loadReport(sId = selectedSupplierId, rType = reportType) {
-    if (!sId) return;
-    try {
-      const res = await apiFetch<{ title: string; rows: any[] }>(`/api/suppliers/${sId}/reports/${rType}?${buildFilterQs()}`);
-      setReportData(res);
-    } catch (e: any) {
-      setError(e.message || 'Failed to load report');
-    }
-  }
-
-  useEffect(() => {
-    loadSuppliers();
-  }, []);
-
-  useEffect(() => {
-    if (selectedSupplierId) {
-      refreshSupplierData(selectedSupplierId);
-      if (tab === 'reports') loadReport(selectedSupplierId, reportType);
-    }
-  }, [selectedSupplierId, preset, customFrom, customTo, invDeliveryFilter, invVerifFilter, payMethodFilter, payVerifFilter]);
+  const loadReport = useCallback(
+    async (sId = selectedSupplierId, rType = reportType, signal?: AbortSignal) => {
+      if (!sId) return;
+      try {
+        const res = await apiFetch<{ title: string; rows: any[] }>(`/api/suppliers/${sId}/reports/${rType}?${filterQs}`, { signal });
+        if (!signal?.aborted) setReportData(res);
+      } catch (e: any) {
+        if (e?.name !== 'AbortError') setError(e.message || 'Failed to load report');
+      }
+    },
+    [selectedSupplierId, reportType, filterQs]
+  );
 
   useEffect(() => {
-    if (selectedSupplierId && tab === 'reports') {
-      loadReport(selectedSupplierId, reportType);
-    }
-  }, [tab, reportType]);
+    const controller = new AbortController();
+    loadSuppliers(undefined, controller.signal);
+    return () => controller.abort();
+  }, [loadSuppliers]);
+
+  useEffect(() => {
+    if (!selectedSupplierId) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      refreshSupplierData(selectedSupplierId, controller.signal);
+    }, invSearch.trim() ? 220 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [selectedSupplierId, refreshSupplierData, invSearch]);
+
+  useEffect(() => {
+    if (!selectedSupplierId || tab !== 'reports') return;
+    const controller = new AbortController();
+    loadReport(selectedSupplierId, reportType, controller.signal);
+    return () => controller.abort();
+  }, [selectedSupplierId, tab, reportType, loadReport]);
 
   async function handleDeleteInvoice(inv: SupplierInvoice) {
     if (!activeSupplier || !confirm(`Delete Invoice #${inv.invoice_number}?`)) return;
@@ -247,11 +269,11 @@ export default function SupplierAccountPage({ company }: Props) {
     await refreshSupplierData();
   }
 
-  const k = dash?.kpis || {};
-  const calc = dash?.actualDiscountCalculator || {};
-  const cat = dash?.categoryReports || {};
-  const rec = dash?.reconciliation || {};
-  const ledger = dash?.ledger || { opening_balance: 0, closing_balance: 0, rows: [] };
+  const k = useMemo(() => dash?.kpis || {}, [dash]);
+  const calc = useMemo(() => dash?.actualDiscountCalculator || {}, [dash]);
+  const cat = useMemo(() => dash?.categoryReports || {}, [dash]);
+  const rec = useMemo(() => dash?.reconciliation || {}, [dash]);
+  const ledger = useMemo(() => dash?.ledger || { opening_balance: 0, closing_balance: 0, rows: [] }, [dash]);
 
   const statusBadgeClass = (status: string) => {
     if (status === 'Matched' || status === 'Verified' || status === 'Received' || status === 'Clear') {

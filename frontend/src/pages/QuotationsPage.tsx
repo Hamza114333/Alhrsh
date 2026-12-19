@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileText,
   Plus,
@@ -99,24 +99,53 @@ export default function QuotationsPage({
 
   const canOverridePrice = hasPermission(user, 'override_prices') || company.allow_operator_price_override === 1;
 
-  async function loadAll() {
-    const [qRes, cRes, bRes, sRes] = await Promise.all([
-      apiFetch<{ quotations: Quotation[] }>(
-        `/api/billing/quotations?q=${encodeURIComponent(search)}&status=${encodeURIComponent(statusFilter)}`
-      ),
-      apiFetch<{ customers: Customer[] }>('/api/customers'),
-      apiFetch<{ brands: Brand[] }>('/api/catalog/brands'),
-      apiFetch<{ shop_items: ShopItem[] }>('/api/catalog/shop-items'),
+  const loadRefs = useCallback(async (signal?: AbortSignal) => {
+    const [cRes, bRes, sRes] = await Promise.all([
+      apiFetch<{ customers: Customer[] }>('/api/customers', { signal }),
+      apiFetch<{ brands: Brand[] }>('/api/catalog/brands', { signal }),
+      apiFetch<{ shop_items: ShopItem[] }>('/api/catalog/shop-items', { signal }),
     ]);
-    setQuotations(qRes.quotations);
+    if (signal?.aborted) return;
     setCustomers(cRes.customers);
     setBrands(bRes.brands);
     setShopItems(sRes.shop_items);
+  }, []);
+
+  const loadQuotations = useCallback(
+    async (signal?: AbortSignal) => {
+      const qRes = await apiFetch<{ quotations: Quotation[] }>(
+        `/api/billing/quotations?q=${encodeURIComponent(search)}&status=${encodeURIComponent(statusFilter)}`,
+        { signal }
+      );
+      if (!signal?.aborted) setQuotations(qRes.quotations);
+    },
+    [search, statusFilter]
+  );
+
+  async function loadAll() {
+    await Promise.all([loadQuotations(), loadRefs()]);
   }
 
   useEffect(() => {
-    loadAll().catch((e) => setError(e.message));
-  }, [statusFilter]);
+    const controller = new AbortController();
+    loadRefs(controller.signal).catch((e) => {
+      if (e?.name !== 'AbortError') setError(e.message);
+    });
+    return () => controller.abort();
+  }, [loadRefs]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      loadQuotations(controller.signal).catch((e) => {
+        if (e?.name !== 'AbortError') setError(e.message);
+      });
+    }, search.trim() ? 220 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadQuotations, search]);
 
   useEffect(() => {
     if (pendingSlipImport && pendingSlipImport.items.length > 0 && brands.length > 0) {

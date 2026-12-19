@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Wrench, Plus, Edit2, Trash2, Search, Check } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../api';
 import { hasPermission } from '../permissions';
@@ -34,24 +34,46 @@ export default function ShopItemsPage({ user, currencySymbol }: Props) {
   const canEdit = hasPermission(user, 'edit_items');
   const canDelete = hasPermission(user, 'delete_items');
 
-  async function loadAll(q = search, catId = categoryFilter) {
+  const loadCategories = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [sRes, cRes] = await Promise.all([
-        apiFetch<{ shop_items: ShopItem[] }>(
-          `/api/catalog/shop-items?q=${encodeURIComponent(q)}&category_id=${encodeURIComponent(catId)}`
-        ),
-        apiFetch<{ categories: Category[] }>('/api/catalog/categories'),
-      ]);
-      setItems(sRes.shop_items);
-      setCategories(cRes.categories);
+      const cRes = await apiFetch<{ categories: Category[] }>('/api/catalog/categories', { signal });
+      if (!signal?.aborted) setCategories(cRes.categories);
     } catch (err: any) {
-      setError(err.message);
+      if (err?.name !== 'AbortError') setError(err.message);
     }
-  }
+  }, []);
+
+  const loadAll = useCallback(
+    async (q = search, catId = categoryFilter, signal?: AbortSignal) => {
+      try {
+        const sRes = await apiFetch<{ shop_items: ShopItem[] }>(
+          `/api/catalog/shop-items?q=${encodeURIComponent(q)}&category_id=${encodeURIComponent(catId)}`,
+          { signal }
+        );
+        if (!signal?.aborted) setItems(sRes.shop_items);
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') setError(err.message);
+      }
+    },
+    [search, categoryFilter]
+  );
 
   useEffect(() => {
-    loadAll();
-  }, [categoryFilter]);
+    const controller = new AbortController();
+    loadCategories(controller.signal);
+    return () => controller.abort();
+  }, [loadCategories]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      loadAll(search, categoryFilter, controller.signal);
+    }, search.trim() ? 220 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadAll, search, categoryFilter]);
 
   function openNew() {
     setEditing(null);

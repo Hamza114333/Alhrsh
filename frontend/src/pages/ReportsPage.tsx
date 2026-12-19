@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { BarChart3, Download, FileSpreadsheet } from 'lucide-react';
 import { apiFetch, downloadWithAuth } from '../api';
 import { exportReportPdf } from '../pdfExport';
@@ -33,33 +33,45 @@ export default function ReportsPage({ company }: Props) {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    const controller = new AbortController();
     Promise.all([
-      apiFetch<{ brands: Brand[] }>('/api/catalog/brands'),
-      apiFetch<{ customers: Customer[] }>('/api/customers'),
+      apiFetch<{ brands: Brand[] }>('/api/catalog/brands', { signal: controller.signal }),
+      apiFetch<{ customers: Customer[] }>('/api/customers', { signal: controller.signal }),
     ])
       .then(([bRes, cRes]) => {
+        if (controller.signal.aborted) return;
         setBrands(bRes.brands);
         setCustomers(cRes.customers);
       })
-      .catch((err: any) => setError(err.message));
+      .catch((err: any) => {
+        if (err?.name !== 'AbortError') setError(err.message);
+      });
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
     setError('');
     const params = new URLSearchParams();
     if (brandFilter) params.set('brand_id', brandFilter);
     if (customerFilter) params.set('customer_id', customerFilter);
-    apiFetch<{ title: string; rows: any[] }>(`/api/reports/${activeReport}?${params.toString()}`)
+    apiFetch<{ title: string; rows: any[] }>(`/api/reports/${activeReport}?${params.toString()}`, { signal: controller.signal })
       .then((res) => {
+        if (controller.signal.aborted) return;
         setTitle(res.title);
         setRows(res.rows);
       })
-      .catch((err: any) => setError(err.message))
-      .finally(() => setLoading(false));
+      .catch((err: any) => {
+        if (err?.name !== 'AbortError') setError(err.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   }, [activeReport, brandFilter, customerFilter]);
 
-  const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+  const columns = useMemo(() => (rows.length > 0 ? Object.keys(rows[0]) : []), [rows]);
 
   function handleExportExcel() {
     const params = new URLSearchParams({ report_type: activeReport });

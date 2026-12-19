@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Users, Plus, Edit2, Search, Percent, CreditCard, Receipt, FileText } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../api';
 import { hasPermission } from '../permissions';
@@ -38,27 +38,47 @@ export default function CustomersPage({ user, currencySymbol }: Props) {
 
   const canManageDiscounts = hasPermission(user, 'manage_customers');
 
-  async function loadCustomers() {
-    const res = await apiFetch<{ customers: Customer[] }>(`/api/customers?q=${encodeURIComponent(search)}`);
-    setCustomers(res.customers);
-    if (!selected && res.customers.length > 0) {
-      loadCustomerDetail(res.customers[0].id);
+  const loadCustomerDetail = useCallback(async (id: number, signal?: AbortSignal) => {
+    try {
+      const detail = await apiFetch<any>(`/api/customers/${id}`, { signal });
+      if (signal?.aborted) return;
+      setSelected(detail);
+      const map: Record<number, string> = {};
+      for (const d of detail.discounts || []) {
+        map[d.brand_id] = d.customer_discount_pct !== null && d.customer_discount_pct !== undefined ? String(d.customer_discount_pct) : '';
+      }
+      setDiscountDraft(map);
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') setError(e.message);
     }
-  }
+  }, []);
 
-  async function loadCustomerDetail(id: number) {
-    const detail = await apiFetch<any>(`/api/customers/${id}`);
-    setSelected(detail);
-    const map: Record<number, string> = {};
-    for (const d of detail.discounts || []) {
-      map[d.brand_id] = d.customer_discount_pct !== null && d.customer_discount_pct !== undefined ? String(d.customer_discount_pct) : '';
+  const loadCustomers = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await apiFetch<{ customers: Customer[] }>(`/api/customers?q=${encodeURIComponent(search)}`, { signal });
+      if (signal?.aborted) return;
+      setCustomers(res.customers);
+      if (res.customers.length > 0) {
+        setSelected((prev: any) => {
+          if (!prev) loadCustomerDetail(res.customers[0].id, signal);
+          return prev;
+        });
+      }
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') setError(e.message);
     }
-    setDiscountDraft(map);
-  }
+  }, [search, loadCustomerDetail]);
 
   useEffect(() => {
-    loadCustomers().catch((e) => setError(e.message));
-  }, []);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      loadCustomers(controller.signal);
+    }, search.trim() ? 220 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadCustomers, search]);
 
   function openNew() {
     setEditing(null);

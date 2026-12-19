@@ -238,12 +238,12 @@ export default function App() {
   // ==================== DEDICATED PLUMBER PORTAL ====================
   if (user.role === 'Plumber') {
     return (
-      <div className="min-h-screen flex bg-slate-50">
+      <div className="min-h-screen lg:h-screen lg:overflow-hidden flex bg-slate-50">
         {mobileMenuOpen && (
           <div className="fixed inset-0 bg-slate-900/50 z-40 lg:hidden no-print" onClick={() => setMobileMenuOpen(false)} />
         )}
         <aside
-          className={`fixed lg:static inset-y-0 left-0 z-50 w-64 bg-navy-900 text-white flex flex-col shrink-0 transition-transform duration-200 no-print ${
+          className={`fixed lg:static inset-y-0 left-0 z-50 w-64 lg:h-screen lg:overflow-hidden bg-navy-900 text-white flex flex-col shrink-0 transition-transform duration-200 no-print ${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
           }`}
         >
@@ -316,8 +316,8 @@ export default function App() {
           </div>
         </aside>
 
-        <div className="flex-1 flex flex-col min-w-0">
-          <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between no-print">
+        <div className="flex-1 flex flex-col min-w-0 lg:h-screen lg:overflow-hidden">
+          <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between shrink-0 no-print">
             <div className="flex items-center gap-3">
               <button
                 onClick={() => setMobileMenuOpen(true)}
@@ -338,14 +338,16 @@ export default function App() {
             </div>
           </header>
 
-          <main className="flex-1 min-w-0 p-4 sm:p-6 max-w-[1400px] w-full mx-auto">
-            <Suspense fallback={PageLoader}>
-              <PlumberPortalPage
-                activeSection={plumberSection}
-                currencySymbol={sym}
-                onNavigateSection={setPlumberSection}
-              />
-            </Suspense>
+          <main className="flex-1 min-w-0 lg:overflow-y-auto p-4 sm:p-6">
+            <div className="max-w-[1400px] w-full mx-auto">
+              <Suspense fallback={PageLoader}>
+                <PlumberPortalPage
+                  activeSection={plumberSection}
+                  currencySymbol={sym}
+                  onNavigateSection={setPlumberSection}
+                />
+              </Suspense>
+            </div>
           </main>
         </div>
       </div>
@@ -353,15 +355,15 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen flex bg-slate-50">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex bg-slate-50">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 bg-slate-900/50 z-40 lg:hidden no-print" onClick={() => setMobileMenuOpen(false)} />
       )}
 
-      {/* Navy Sidebar */}
+      {/* Navy Sidebar (Fixed on Desktop) */}
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-50 w-64 bg-navy-900 text-white flex flex-col shrink-0 transition-transform duration-200 no-print ${
+        className={`fixed lg:static inset-y-0 left-0 z-50 w-64 lg:h-screen lg:overflow-hidden bg-navy-900 text-white flex flex-col shrink-0 transition-transform duration-200 no-print ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
@@ -429,9 +431,9 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between no-print">
+      {/* Main Content (Scrollable Right Pane) */}
+      <div className="flex-1 flex flex-col min-w-0 lg:h-screen lg:overflow-hidden">
+        <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between shrink-0 no-print">
           <div className="flex items-center gap-3">
             <button
               onClick={() => setMobileMenuOpen(true)}
@@ -448,7 +450,8 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 min-w-0 p-4 sm:p-6 max-w-[1500px] w-full mx-auto">
+        <main className="flex-1 min-w-0 lg:overflow-y-auto p-4 sm:p-6">
+          <div className="max-w-[1500px] w-full mx-auto">
           <Suspense fallback={PageLoader}>
           {page === 'dashboard' && (
             <DashboardPage
@@ -520,6 +523,7 @@ export default function App() {
           {page === 'reports' && <ReportsPage company={company} />}
           {page === 'settings' && <SettingsPage user={user} company={company} onCompanyUpdated={loadCompany} />}
           </Suspense>
+          </div>
         </main>
       </div>
 

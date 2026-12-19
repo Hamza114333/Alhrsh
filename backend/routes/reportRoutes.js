@@ -255,22 +255,28 @@ function buildReportData(db, type, query = {}) {
 }
 
 router.get('/:type', requireAuth, requirePermission('view_reports'), async (req, res) => {
-  const { type } = req.params;
-  const db = getDb();
-  if (type === 'export-excel') {
-    const XLSX = await getXlsx();
-    const reportType = req.query.report_type || 'brand-sales';
-    const data = buildReportData(db, reportType, req.query);
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(data.rows.length ? data.rows : [{ Message: 'No records' }]);
-    XLSX.utils.book_append_sheet(wb, ws, 'Report');
-    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-    res.setHeader('Content-Disposition', `attachment; filename="ALHRSH_${reportType}_${new Date().toISOString().slice(0, 10)}.xlsx"`);
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return res.send(buf);
+  try {
+    const { type } = req.params;
+    const db = getDb();
+    if (type === 'export-excel') {
+      const XLSX = await getXlsx();
+      const reportType = req.query.report_type || 'brand-sales';
+      const data = buildReportData(db, reportType, req.query);
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(data.rows.length ? data.rows : [{ Message: 'No records' }]);
+      XLSX.utils.book_append_sheet(wb, ws, 'Report');
+      const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+      res.setHeader('Content-Disposition', `attachment; filename="ALHRSH_${reportType}_${new Date().toISOString().slice(0, 10)}.xlsx"`);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      return res.status(200).send(buf);
+    }
+    const data = buildReportData(db, type, req.query);
+    return res.status(200).json(data);
+  } catch (err) {
+    return res.status(err?.statusCode || err?.status || 500).json({ error: err?.message || 'Failed to generate report' });
+  } finally {
+    // Report request complete
   }
-  const data = buildReportData(db, type, req.query);
-  res.json(data);
 });
 
 export default router;

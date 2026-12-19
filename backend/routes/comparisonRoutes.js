@@ -59,18 +59,19 @@ function loadSourceQuotationOrPayload(db, body) {
 
 // Brand-to-Brand Comparison
 router.post('/brand-to-brand', requireAuth, requirePermission('compare_rates'), (req, res) => {
-  const { targets, resolutions = {} } = req.body || {};
-  if (!Array.isArray(targets) || targets.length === 0) {
-    return res.status(400).json({ error: 'Select at least one target brand to compare' });
-  }
-
-  const db = getDb();
-  let source;
   try {
-    source = loadSourceQuotationOrPayload(db, req.body);
-  } catch (err) {
-    return res.status(404).json({ error: err.message });
-  }
+    const { targets, resolutions = {} } = req.body || {};
+    if (!Array.isArray(targets) || targets.length === 0) {
+      return res.status(400).json({ error: 'Select at least one target brand to compare' });
+    }
+
+    const db = getDb();
+    let source;
+    try {
+      source = loadSourceQuotationOrPayload(db, req.body);
+    } catch (err) {
+      return res.status(404).json({ error: err.message });
+    }
 
   const findEquivBP = db.prepare(
     `SELECT bp.*, up.upc, up.name AS universal_name
@@ -345,98 +346,105 @@ router.post('/brand-to-brand', requireAuth, requirePermission('compare_rates'), 
   candidates.sort((a, b) => a.grand_total - b.grand_total);
   const lowest = candidates[0] || null;
 
-  res.json({
-    source: {
-      quotation_id: source.quotation_id,
-      quotation_number: source.quotation_number,
-      customer_id: source.customer_id,
-      brand_id: source.base_brand_id,
-      brand_name: source.base_brand_name,
-      price_list_id: source.base_price_list_id,
-      price_list_name: source.base_price_list_name,
-      discount_pct: source.applied_discount_pct,
-      grand_total: baseTotal,
-    },
-    rows: baseRows,
-    comparisons: brandColumns,
-    target_catalogs: targetCatalogs,
-    lowest_quotation: lowest,
-  });
+    return res.status(200).json({
+      source: {
+        quotation_id: source.quotation_id,
+        quotation_number: source.quotation_number,
+        customer_id: source.customer_id,
+        brand_id: source.base_brand_id,
+        brand_name: source.base_brand_name,
+        price_list_id: source.base_price_list_id,
+        price_list_name: source.base_price_list_name,
+        discount_pct: source.applied_discount_pct,
+        grand_total: baseTotal,
+      },
+      rows: baseRows,
+      comparisons: brandColumns,
+      target_catalogs: targetCatalogs,
+      lowest_quotation: lowest,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Brand comparison failed' });
+  } finally {
+    // Brand comparison finalized
+  }
 });
 
 // Save a compared brand column as a separate quotation
 router.post('/save-quotation', requireAuth, requirePermission('compare_rates', 'manage_quotations'), (req, res) => {
   const { source_quotation_id, customer_id, brand_id, price_list_id, discount_pct, cells, base_rows, notes } = req.body || {};
-  if (!customer_id || !brand_id || !price_list_id || !Array.isArray(cells) || !Array.isArray(base_rows)) {
-    return res.status(400).json({ error: 'Missing required fields to save compared quotation' });
-  }
-
   const db = getDb();
-  const settings = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
-  const brand = db.prepare('SELECT * FROM brands WHERE id = ?').get(brand_id);
-
-  let subtotalList = 0;
-  let grandTotal = 0;
-  const itemsToSave = [];
-
-  for (let i = 0; i < cells.length; i++) {
-    const cell = cells[i];
-    const base = base_rows[i];
-    if (!cell || !base || cell.status === 'missing') continue;
-
-    const resType =
-      cell.status === 'kept_original'
-        ? 'kept_original'
-        : cell.status === 'alternative'
-          ? 'alternative'
-          : cell.status === 'excluded'
-            ? 'excluded'
-            : 'standard';
-
-    if (resType === 'excluded') continue;
-
-    const qty = Number(base.quantity);
-    const listPrice = roundMoney(cell.list_price || 0);
-    const unitDisc = roundMoney(cell.discounted_unit_price || 0);
-    const lineTot = roundMoney(unitDisc * qty);
-
-    subtotalList = roundMoney(subtotalList + listPrice * qty);
-    grandTotal = roundMoney(grandTotal + lineTot);
-
-    const isShopItem = Boolean(cell.is_shop_item || base.is_shop_item || cell.status === 'shop_item');
-    itemsToSave.push({
-      sort_order: itemsToSave.length + 1,
-      brand_product_id: isShopItem ? null : (cell.brand_product_id || null),
-      universal_product_id: isShopItem ? null : (cell.universal_product_id || base.universal_product_id || null),
-      is_shop_item: isShopItem ? 1 : 0,
-      shop_item_id: isShopItem ? (cell.shop_item_id || base.shop_item_id || null) : null,
-      product_name: cell.product_name,
-      brand_name: isShopItem ? 'Shop Item' : (cell.brand_name || brand?.name || ''),
-      unit: cell.unit || base.unit || 'Pcs',
-      quantity: qty,
-      list_price: listPrice,
-      discount_pct: Number(cell.discount_pct ?? discount_pct ?? 0),
-      discounted_unit_price: unitDisc,
-      line_total: lineTot,
-      resolution_type: resType,
-      notes: isShopItem
-        ? 'Shop hardware item (shared across brands)'
-        : cell.status === 'kept_original'
-          ? 'Retained original brand item'
-          : cell.status === 'alternative'
-            ? 'Selected alternative item'
-            : '',
-    });
-  }
-
-  if (itemsToSave.length === 0) {
-    return res.status(400).json({ error: 'Resolve or include at least one item before saving quotation' });
-  }
-
-  const totalDisc = roundMoney(Math.max(0, subtotalList - grandTotal));
-
-  db.exec('BEGIN');
+  let inTx = false;
   try {
+    if (!customer_id || !brand_id || !price_list_id || !Array.isArray(cells) || !Array.isArray(base_rows)) {
+      return res.status(400).json({ error: 'Missing required fields to save compared quotation' });
+    }
+
+    const settings = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
+    const brand = db.prepare('SELECT * FROM brands WHERE id = ?').get(brand_id);
+
+    let subtotalList = 0;
+    let grandTotal = 0;
+    const itemsToSave = [];
+
+    for (let i = 0; i < cells.length; i++) {
+      const cell = cells[i];
+      const base = base_rows[i];
+      if (!cell || !base || cell.status === 'missing') continue;
+
+      const resType =
+        cell.status === 'kept_original'
+          ? 'kept_original'
+          : cell.status === 'alternative'
+            ? 'alternative'
+            : cell.status === 'excluded'
+              ? 'excluded'
+              : 'standard';
+
+      if (resType === 'excluded') continue;
+
+      const qty = Number(base.quantity);
+      const listPrice = roundMoney(cell.list_price || 0);
+      const unitDisc = roundMoney(cell.discounted_unit_price || 0);
+      const lineTot = roundMoney(unitDisc * qty);
+
+      subtotalList = roundMoney(subtotalList + listPrice * qty);
+      grandTotal = roundMoney(grandTotal + lineTot);
+
+      const isShopItem = Boolean(cell.is_shop_item || base.is_shop_item || cell.status === 'shop_item');
+      itemsToSave.push({
+        sort_order: itemsToSave.length + 1,
+        brand_product_id: isShopItem ? null : (cell.brand_product_id || null),
+        universal_product_id: isShopItem ? null : (cell.universal_product_id || base.universal_product_id || null),
+        is_shop_item: isShopItem ? 1 : 0,
+        shop_item_id: isShopItem ? (cell.shop_item_id || base.shop_item_id || null) : null,
+        product_name: cell.product_name,
+        brand_name: isShopItem ? 'Shop Item' : (cell.brand_name || brand?.name || ''),
+        unit: cell.unit || base.unit || 'Pcs',
+        quantity: qty,
+        list_price: listPrice,
+        discount_pct: Number(cell.discount_pct ?? discount_pct ?? 0),
+        discounted_unit_price: unitDisc,
+        line_total: lineTot,
+        resolution_type: resType,
+        notes: isShopItem
+          ? 'Shop hardware item (shared across brands)'
+          : cell.status === 'kept_original'
+            ? 'Retained original brand item'
+            : cell.status === 'alternative'
+              ? 'Selected alternative item'
+              : '',
+      });
+    }
+
+    if (itemsToSave.length === 0) {
+      return res.status(400).json({ error: 'Resolve or include at least one item before saving quotation' });
+    }
+
+    const totalDisc = roundMoney(Math.max(0, subtotalList - grandTotal));
+
+    db.exec('BEGIN');
+    inTx = true;
     const qNum = `${settings.quotation_prefix || 'QTN'}-${settings.next_quotation_number}`;
     db.prepare('UPDATE company_settings SET next_quotation_number = next_quotation_number + 1 WHERE id = 1').run();
 
@@ -491,27 +499,37 @@ router.post('/save-quotation', requireAuth, requirePermission('compare_rates', '
 
     logAudit(req.user, 'SAVE_COMPARED_QUOTATION', 'quotation', qId, `Saved brand comparison quotation ${qNum} for ${brand?.name}`);
     db.exec('COMMIT');
-    res.status(201).json({ id: qId, quotation_number: qNum, grand_total: grandTotal });
+    inTx = false;
+    return res.status(201).json({ id: qId, quotation_number: qNum, grand_total: grandTotal });
   } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+    if (inTx) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    return res.status(500).json({ error: err?.message || 'Failed to save compared quotation' });
+  } finally {
+    // Save compared quotation finalized
   }
 });
 
 // Historical Price Comparison across Price List Versions
 router.post('/historical', requireAuth, requirePermission('compare_rates'), (req, res) => {
-  const { price_list_ids } = req.body || {};
-  if (!Array.isArray(price_list_ids) || price_list_ids.length < 2) {
-    return res.status(400).json({ error: 'Select at least 2 price list versions for historical comparison' });
-  }
-
-  const db = getDb();
-  let source;
   try {
-    source = loadSourceQuotationOrPayload(db, req.body);
-  } catch (err) {
-    return res.status(404).json({ error: err.message });
-  }
+    const { price_list_ids } = req.body || {};
+    if (!Array.isArray(price_list_ids) || price_list_ids.length < 2) {
+      return res.status(400).json({ error: 'Select at least 2 price list versions for historical comparison' });
+    }
+
+    const db = getDb();
+    let source;
+    try {
+      source = loadSourceQuotationOrPayload(db, req.body);
+    } catch (err) {
+      return res.status(404).json({ error: err.message });
+    }
 
   // Load selected price lists ordered chronologically (oldest first)
   const placeholders = price_list_ids.map(() => '?').join(',');
@@ -647,19 +665,24 @@ router.post('/historical', requireAuth, requirePermission('compare_rates'), (req
     };
   });
 
-  res.json({
-    source: {
-      quotation_id: source.quotation_id,
-      quotation_number: source.quotation_number,
-      brand_id: source.base_brand_id,
-      brand_name: source.base_brand_name,
-      customer_id: source.customer_id,
-    },
-    versions: enrichedVersions,
-    items: itemRows,
-    net_change: roundMoney(latest.grand_total - baseline.grand_total),
-    net_change_pct: baseline.grand_total > 0 ? roundMoney(((latest.grand_total - baseline.grand_total) / baseline.grand_total) * 100) : 0,
-  });
+    return res.status(200).json({
+      source: {
+        quotation_id: source.quotation_id,
+        quotation_number: source.quotation_number,
+        brand_id: source.base_brand_id,
+        brand_name: source.base_brand_name,
+        customer_id: source.customer_id,
+      },
+      versions: enrichedVersions,
+      items: itemRows,
+      net_change: roundMoney(latest.grand_total - baseline.grand_total),
+      net_change_pct: baseline.grand_total > 0 ? roundMoney(((latest.grand_total - baseline.grand_total) / baseline.grand_total) * 100) : 0,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Historical comparison failed' });
+  } finally {
+    // Historical comparison finalized
+  }
 });
 
 export default router;

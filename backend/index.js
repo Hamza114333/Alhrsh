@@ -88,23 +88,35 @@ app.use(express.json({ limit: '15mb' }));
 
 // Fast-path health check and unauthenticated session probe before DB initialization
 app.get('/api/health', (_req, res) => {
-  res.json({
-    ok: true,
-    system: 'ALHRSH Billing & Quotation System',
-    storage: getEnvMongoUri() ? 'mongodb' : 'local_fallback',
-    time: new Date().toISOString(),
-  });
+  try {
+    return res.status(200).json({
+      ok: true,
+      system: 'ALHRSH Billing & Quotation System',
+      storage: getEnvMongoUri() ? 'mongodb' : 'local_fallback',
+      time: new Date().toISOString(),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Health check failed' });
+  } finally {
+    res.setHeader('X-API-Handled', '1');
+  }
 });
 
 app.get('/api/auth/session', (req, res, next) => {
-  const cookieHeader = String(req.headers.cookie || '');
-  const authHeader = String(req.headers.authorization || '');
-  const hasCookie = /(?:^|;\s*)alhrsh_session=/.test(cookieHeader);
-  const hasBearer = authHeader.startsWith('Bearer ') && authHeader.length > 10;
-  if (!hasCookie && !hasBearer) {
-    return res.json({ authenticated: false, user: null });
+  try {
+    const cookieHeader = String(req.headers.cookie || '');
+    const authHeader = String(req.headers.authorization || '');
+    const hasCookie = /(?:^|;\s*)alhrsh_session=/.test(cookieHeader);
+    const hasBearer = authHeader.startsWith('Bearer ') && authHeader.length > 10;
+    if (!hasCookie && !hasBearer) {
+      return res.status(200).json({ authenticated: false, user: null });
+    }
+    return next();
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Session probe failed' });
+  } finally {
+    // Session probe completed
   }
-  return next();
 });
 
 // Ensure database engine + MongoDB Atlas state are ready, and flush dirty collections after mutations

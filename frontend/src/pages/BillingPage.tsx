@@ -132,7 +132,28 @@ export default function BillingPage({
   }
 
   useEffect(() => {
-    loadInitial().catch((e) => setError(e.message));
+    const controller = new AbortController();
+    Promise.all([
+      apiFetch<{ customers: Customer[] }>('/api/customers', { signal: controller.signal }),
+      apiFetch<{ brands: Brand[] }>('/api/catalog/brands', { signal: controller.signal }),
+      apiFetch<{ invoices: Invoice[] }>('/api/billing/invoices', { signal: controller.signal }),
+      apiFetch<{ shop_items: ShopItem[] }>('/api/catalog/shop-items', { signal: controller.signal }),
+      apiFetch<{ plumbers: PlumberLookup[] }>('/api/loyalty/plumbers/lookup', { signal: controller.signal }).catch(() => ({ plumbers: [] })),
+    ])
+      .then(([cRes, bRes, invRes, sRes, pRes]) => {
+        if (controller.signal.aborted) return;
+        setCustomers(cRes.customers);
+        setBrands(bRes.brands);
+        setInvoices(invRes.invoices);
+        setShopItems(sRes.shop_items);
+        setActivePlumbers(pRes.plumbers || []);
+        if (!customerId && cRes.customers.length > 0) setCustomerId(String(cRes.customers[0].id));
+        if (!brandId && bRes.brands.length > 0) setBrandId(String(bRes.brands[0].id));
+      })
+      .catch((e) => {
+        if (e?.name !== 'AbortError') setError(e.message);
+      });
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
@@ -270,10 +291,13 @@ export default function BillingPage({
       return;
     }
     restoredDiscountPairRef.current = null;
+    const controller = new AbortController();
     apiFetch<{ discount_pct: number; source: string }>(
-      `/api/billing/effective-discount?brand_id=${brandId}&customer_id=${customerId || ''}`
+      `/api/billing/effective-discount?brand_id=${brandId}&customer_id=${customerId || ''}`,
+      { signal: controller.signal }
     )
       .then((res) => {
+        if (controller.signal.aborted) return;
         setDiscountPct(res.discount_pct);
         setAddDiscount(String(res.discount_pct));
         setDiscountSource(res.source);
@@ -291,7 +315,10 @@ export default function BillingPage({
           })
         );
       })
-      .catch((err: any) => setError(err.message));
+      .catch((err: any) => {
+        if (err?.name !== 'AbortError') setError(err.message);
+      });
+    return () => controller.abort();
   }, [customerId, brandId]);
 
   // Load brand products with prices for selected price list (or latest per product line when '__all_latest__')
@@ -300,7 +327,7 @@ export default function BillingPage({
       setCatalogProducts([]);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     const params = new URLSearchParams({ brand_id: brandId });
     if (priceListId !== '__all_latest__') {
       params.set('price_list_id', priceListId);
@@ -308,14 +335,14 @@ export default function BillingPage({
     if (productLineId) {
       params.set('product_line_id', productLineId);
     }
-    apiFetch<{ products: BrandProduct[] }>(`/api/catalog/products?${params.toString()}`)
+    apiFetch<{ products: BrandProduct[] }>(`/api/catalog/products?${params.toString()}`, { signal: controller.signal })
       .then((res) => {
-        if (!cancelled) setCatalogProducts(res.products);
+        if (!controller.signal.aborted) setCatalogProducts(res.products);
       })
-      .catch((err: any) => setError(err.message));
-    return () => {
-      cancelled = true;
-    };
+      .catch((err: any) => {
+        if (err?.name !== 'AbortError') setError(err.message);
+      });
+    return () => controller.abort();
   }, [brandId, priceListId, productLineId]);
 
   const filteredProducts = useMemo(() => {
@@ -703,15 +730,16 @@ export default function BillingPage({
     }
   }
 
-  const filteredInvoices = invoices.filter((inv) => {
+  const filteredInvoices = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      inv.invoice_number.toLowerCase().includes(q) ||
-      inv.customer_name.toLowerCase().includes(q) ||
-      inv.brand_name.toLowerCase().includes(q)
+    if (!q) return invoices;
+    return invoices.filter(
+      (inv) =>
+        inv.invoice_number.toLowerCase().includes(q) ||
+        inv.customer_name.toLowerCase().includes(q) ||
+        inv.brand_name.toLowerCase().includes(q)
     );
-  });
+  }, [invoices, historySearch]);
 
   return (
     <div className="space-y-5">
@@ -767,9 +795,9 @@ export default function BillingPage({
       )}
 
       {tab === 'new' ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 no-print">
-          {/* Left: Product Picker */}
-          <div className="lg:col-span-5 space-y-4 min-w-0">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:items-start no-print">
+          {/* Left: Fixed Product Picker */}
+          <div className="lg:col-span-5 space-y-4 min-w-0 lg:sticky lg:top-0 lg:max-h-[calc(100vh-10.5rem)] lg:overflow-y-auto lg:pr-1">
             <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1170,8 +1198,8 @@ export default function BillingPage({
             </div>
           </div>
 
-          {/* Right: Invoice Cart */}
-          <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 flex flex-col overflow-hidden min-w-0">
+          {/* Right: Scrollable Invoice Cart & Checkout */}
+          <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 flex flex-col overflow-hidden min-w-0 lg:max-h-[calc(100vh-10.5rem)]">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
               <div className="flex items-center gap-2.5">
                 <h2 className="font-semibold text-slate-900">Invoice Line Items ({cart.length})</h2>
@@ -1191,7 +1219,7 @@ export default function BillingPage({
               </span>
             </div>
 
-            <div className="overflow-x-auto overflow-y-auto max-h-[380px] lg:max-h-[430px] flex-1">
+            <div className="overflow-x-auto overflow-y-auto flex-1 min-h-0">
               <table className="w-full text-sm">
                 <thead className="bg-slate-50 text-xs uppercase text-slate-600 border-b sticky top-0 z-10">
                   <tr>

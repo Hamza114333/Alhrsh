@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   GitCompareArrows,
   AlertTriangle,
@@ -37,12 +37,14 @@ export default function BrandComparisonPage({ initialQuotationId, currencySymbol
   } | null>(null);
 
   useEffect(() => {
+    const controller = new AbortController();
     Promise.all([
-      apiFetch<{ quotations: Quotation[] }>('/api/billing/quotations'),
-      apiFetch<{ brands: Brand[] }>('/api/catalog/brands'),
-      apiFetch<{ price_lists: PriceList[] }>('/api/pricelists'),
+      apiFetch<{ quotations: Quotation[] }>('/api/billing/quotations', { signal: controller.signal }),
+      apiFetch<{ brands: Brand[] }>('/api/catalog/brands', { signal: controller.signal }),
+      apiFetch<{ price_lists: PriceList[] }>('/api/pricelists', { signal: controller.signal }),
     ])
       .then(([qRes, bRes, plRes]) => {
+        if (controller.signal.aborted) return;
         setQuotations(qRes.quotations);
         setBrands(bRes.brands);
         setAllPriceLists(plRes.price_lists);
@@ -62,35 +64,43 @@ export default function BrandComparisonPage({ initialQuotationId, currencySymbol
           setTargets(initTargets);
         }
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => {
+        if (e?.name !== 'AbortError') setError(e.message);
+      });
+    return () => controller.abort();
   }, [initialQuotationId]);
 
-  async function runComparison(currentQId = selectedQuotationId, currentTargets = targets, currentRes = resolutions) {
-    if (!currentQId || currentTargets.length === 0) return;
-    setLoading(true);
-    setError('');
-    try {
-      const res = await apiFetch('/api/comparisons/brand-to-brand', {
-        method: 'POST',
-        body: JSON.stringify({
-          quotation_id: Number(currentQId),
-          targets: currentTargets,
-          resolutions: currentRes,
-        }),
-      });
-      setResult(res);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }
+  const runComparison = useCallback(
+    async (currentQId = selectedQuotationId, currentTargets = targets, currentRes = resolutions, signal?: AbortSignal) => {
+      if (!currentQId || currentTargets.length === 0) return;
+      setLoading(true);
+      setError('');
+      try {
+        const res = await apiFetch('/api/comparisons/brand-to-brand', {
+          method: 'POST',
+          signal,
+          body: JSON.stringify({
+            quotation_id: Number(currentQId),
+            targets: currentTargets,
+            resolutions: currentRes,
+          }),
+        });
+        if (!signal?.aborted) setResult(res);
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') setError(err.message);
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [selectedQuotationId, targets, resolutions]
+  );
 
   useEffect(() => {
-    if (selectedQuotationId && targets.length > 0) {
-      runComparison();
-    }
-  }, [selectedQuotationId, targets, resolutions]);
+    if (!selectedQuotationId || targets.length === 0) return;
+    const controller = new AbortController();
+    runComparison(selectedQuotationId, targets, resolutions, controller.signal);
+    return () => controller.abort();
+  }, [selectedQuotationId, targets, resolutions, runComparison]);
 
   function handleSelectQuotation(qId: string) {
     setSelectedQuotationId(qId);

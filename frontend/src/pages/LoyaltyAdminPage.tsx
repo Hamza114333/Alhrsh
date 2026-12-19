@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Award,
   BarChart3,
@@ -126,7 +126,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  async function loadDashboard() {
+  const loadDashboard = useCallback(async (signal?: AbortSignal) => {
     setLoadingDash(true);
     try {
       const qs = new URLSearchParams();
@@ -135,68 +135,86 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
       if (filterMonth) qs.set('month', filterMonth);
       if (filterYear) qs.set('year', filterYear);
       if (filterLevel && filterLevel !== 'All') qs.set('membership_level', filterLevel);
-      const res = await apiFetch(`/api/loyalty/dashboard?${qs.toString()}`);
-      setDashData(res);
+      const res = await apiFetch(`/api/loyalty/dashboard?${qs.toString()}`, { signal });
+      if (!signal?.aborted) setDashData(res);
     } catch (err: any) {
-      setError(err.message);
+      if (err?.name !== 'AbortError') setError(err.message);
     } finally {
-      setLoadingDash(false);
+      if (!signal?.aborted) setLoadingDash(false);
     }
-  }
+  }, [dateFrom, dateTo, filterMonth, filterYear, filterLevel]);
 
-  async function loadPlumbers() {
+  const loadPlumbers = useCallback(async (signal?: AbortSignal) => {
     try {
       const qs = new URLSearchParams();
       if (plumberSearch.trim()) qs.set('q', plumberSearch.trim());
       if (plumberLevelFilter !== 'All') qs.set('level', plumberLevelFilter);
       if (plumberStatusFilter !== 'All') qs.set('status', plumberStatusFilter);
       if (plumberSort) qs.set('sort', plumberSort);
-      const res = await apiFetch<{ plumbers: PlumberSummary[] }>(`/api/loyalty/plumbers?${qs.toString()}`);
-      setPlumbers(res.plumbers);
+      const res = await apiFetch<{ plumbers: PlumberSummary[] }>(`/api/loyalty/plumbers?${qs.toString()}`, { signal });
+      if (!signal?.aborted) setPlumbers(res.plumbers);
     } catch (err: any) {
-      setError(err.message);
+      if (err?.name !== 'AbortError') setError(err.message);
     }
-  }
+  }, [plumberSearch, plumberLevelFilter, plumberStatusFilter, plumberSort]);
 
-  async function loadSales() {
+  const loadSales = useCallback(async (signal?: AbortSignal) => {
     try {
       const qs = new URLSearchParams();
       if (salesSearch.trim()) qs.set('q', salesSearch.trim());
       if (salesPayFilter !== 'All') qs.set('payment_status', salesPayFilter);
       if (salesTxFilter !== 'All') qs.set('transaction_status', salesTxFilter);
-      const res = await apiFetch<{ sales: ReferredSale[] }>(`/api/loyalty/sales?${qs.toString()}`);
-      setSales(res.sales);
+      const res = await apiFetch<{ sales: ReferredSale[] }>(`/api/loyalty/sales?${qs.toString()}`, { signal });
+      if (!signal?.aborted) setSales(res.sales);
     } catch (err: any) {
-      setError(err.message);
+      if (err?.name !== 'AbortError') setError(err.message);
     }
-  }
+  }, [salesSearch, salesPayFilter, salesTxFilter]);
 
-  async function loadRedemptions() {
+  const loadRedemptions = useCallback(async (signal?: AbortSignal) => {
     try {
       const qs = new URLSearchParams();
       if (redFilter !== 'All') qs.set('status', redFilter);
-      const res = await apiFetch<{ redemptions: RewardRedemption[] }>(`/api/loyalty/redemptions?${qs.toString()}`);
-      setRedemptions(res.redemptions);
+      const res = await apiFetch<{ redemptions: RewardRedemption[] }>(`/api/loyalty/redemptions?${qs.toString()}`, { signal });
+      if (!signal?.aborted) setRedemptions(res.redemptions);
     } catch (err: any) {
-      setError(err.message);
+      if (err?.name !== 'AbortError') setError(err.message);
     }
-  }
-
-  useEffect(() => {
-    loadDashboard();
-  }, [dateFrom, dateTo, filterMonth, filterYear, filterLevel]);
-
-  useEffect(() => {
-    loadPlumbers();
-  }, [plumberSearch, plumberLevelFilter, plumberStatusFilter, plumberSort]);
-
-  useEffect(() => {
-    loadSales();
-  }, [salesSearch, salesPayFilter, salesTxFilter]);
-
-  useEffect(() => {
-    loadRedemptions();
   }, [redFilter]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadDashboard(controller.signal);
+    return () => controller.abort();
+  }, [loadDashboard]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      loadPlumbers(controller.signal);
+    }, plumberSearch.trim() ? 220 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadPlumbers, plumberSearch]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      loadSales(controller.signal);
+    }, salesSearch.trim() ? 220 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadSales, salesSearch]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadRedemptions(controller.signal);
+    return () => controller.abort();
+  }, [loadRedemptions]);
 
   async function refreshAll() {
     await Promise.all([loadDashboard(), loadPlumbers(), loadSales(), loadRedemptions()]);
