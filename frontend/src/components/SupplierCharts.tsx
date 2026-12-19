@@ -53,6 +53,12 @@ function compactAmount(val: number): string {
 }
 
 function formatPeriodLabel(period: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(period)) {
+    const dt = new Date(`${period}T00:00:00`);
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: 'numeric' });
+    }
+  }
   if (/^\d{4}-\d{2}$/.test(period)) {
     const dt = new Date(`${period}-01T00:00:00`);
     if (!Number.isNaN(dt.getTime())) {
@@ -69,7 +75,7 @@ export function SupplierDashboardCharts({
   incentives,
   currencySymbol = 'Rs.',
 }: SupplierChartsProps) {
-  const [granularity, setGranularity] = useState<'monthly' | 'yearly'>('monthly');
+  const [granularity, setGranularity] = useState<'daily' | 'monthly' | 'yearly'>('daily');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [hoveredSeg, setHoveredSeg] = useState<number | null>(null);
 
@@ -77,17 +83,28 @@ export function SupplierDashboardCharts({
   const calc = dash?.actualDiscountCalculator || {};
   const cat = dash?.categoryReports || {};
   const rec = dash?.reconciliation || {};
+  const filterFrom = String(dash?.filter?.date_from || '');
+  const filterTo = String(dash?.filter?.date_to || '');
 
-  // Fallback client calculation when connected to an older API payload, or use dash.charts directly
-  const { monthlySeries, yearlySeries, deliveryBreakdown } = useMemo(() => {
-    if (dash?.charts?.monthlySeries) {
-      return {
-        monthlySeries: dash.charts.monthlySeries as SupplierSeriesPoint[],
-        yearlySeries: (dash.charts.yearlySeries || []) as SupplierSeriesPoint[],
-        deliveryBreakdown: (dash.charts.deliveryBreakdown || {}) as DeliveryBreakdown,
-      };
-    }
+  const inFilter = (dateStr: string) => {
+    const d = String(dateStr || '').slice(0, 10);
+    if (filterFrom && d < filterFrom) return false;
+    if (filterTo && d > filterTo) return false;
+    return true;
+  };
 
+  // Filtered date-wise purchases and payments lists + daily/monthly/yearly series
+  const { dailySeries, monthlySeries, yearlySeries, deliveryBreakdown, filteredInvoices, filteredPayments } = useMemo(() => {
+    const fInvoices = (invoices || [])
+      .filter((i) => inFilter(i.invoice_date))
+      .slice()
+      .sort((a, b) => String(b.invoice_date || '').localeCompare(String(a.invoice_date || '')) || Number(b.id) - Number(a.id));
+    const fPayments = (payments || [])
+      .filter((p) => inFilter(p.payment_date))
+      .slice()
+      .sort((a, b) => String(b.payment_date || '').localeCompare(String(a.payment_date || '')) || Number(b.id) - Number(a.id));
+
+    const dMap = new Map<string, SupplierSeriesPoint>();
     const mMap = new Map<string, SupplierSeriesPoint>();
     const yMap = new Map<string, SupplierSeriesPoint>();
     const ensure = (map: Map<string, SupplierSeriesPoint>, period: string) => {
@@ -110,11 +127,12 @@ export function SupplierDashboardCharts({
       return map.get(period)!;
     };
 
-    for (const inv of invoices || []) {
-      const dt = String(inv.invoice_date || '');
+    for (const inv of fInvoices) {
+      const dt = String(inv.invoice_date || '').slice(0, 10);
+      const dKey = dt || 'Unknown';
       const mKey = dt.length >= 7 ? dt.slice(0, 7) : 'Unknown';
       const yKey = dt.length >= 4 ? dt.slice(0, 4) : 'Unknown';
-      for (const b of [ensure(mMap, mKey), ensure(yMap, yKey)]) {
+      for (const b of [ensure(dMap, dKey), ensure(mMap, mKey), ensure(yMap, yKey)]) {
         b.gross_purchases += Number(inv.gross_amount || 0);
         b.net_purchases += Number(inv.net_amount || 0);
         b.fixed_discount += Number(inv.fixed_discount_amount || 0);
@@ -124,34 +142,40 @@ export function SupplierDashboardCharts({
         b.invoice_count += 1;
       }
     }
-    for (const pay of payments || []) {
-      const dt = String(pay.payment_date || '');
+    for (const pay of fPayments) {
+      const dt = String(pay.payment_date || '').slice(0, 10);
+      const dKey = dt || 'Unknown';
       const mKey = dt.length >= 7 ? dt.slice(0, 7) : 'Unknown';
       const yKey = dt.length >= 4 ? dt.slice(0, 4) : 'Unknown';
-      for (const b of [ensure(mMap, mKey), ensure(yMap, yKey)]) {
+      for (const b of [ensure(dMap, dKey), ensure(mMap, mKey), ensure(yMap, yKey)]) {
         b.payments += Number(pay.amount || 0);
         b.payment_count += 1;
       }
     }
     for (const inc of incentives || []) {
-      const dt = String(inc.incentive_date || '');
+      if (!inFilter(inc.incentive_date)) continue;
+      const dt = String(inc.incentive_date || '').slice(0, 10);
+      const dKey = dt || 'Unknown';
       const mKey = dt.length >= 7 ? dt.slice(0, 7) : 'Unknown';
       const yKey = dt.length >= 4 ? dt.slice(0, 4) : 'Unknown';
       const ok = inc.status === 'Received' || inc.status === 'Adjusted in Account';
-      for (const b of [ensure(mMap, mKey), ensure(yMap, yKey)]) {
+      for (const b of [ensure(dMap, dKey), ensure(mMap, mKey), ensure(yMap, yKey)]) {
         if (ok) b.incentives_confirmed += Number(inc.amount || 0);
         else b.incentives_pending += Number(inc.amount || 0);
       }
     }
 
-    const compInvs = (invoices || []).filter((i) => !i.delivery_method || i.delivery_method === 'Company Delivered');
-    const siteInvs = (invoices || []).filter((i) => i.delivery_method === 'Site Delivery');
-    const selfInvs = (invoices || []).filter((i) => i.delivery_method === 'Self Pickup');
+    const compInvs = fInvoices.filter((i) => !i.delivery_method || i.delivery_method === 'Company Delivered');
+    const siteInvs = fInvoices.filter((i) => i.delivery_method === 'Site Delivery');
+    const selfInvs = fInvoices.filter((i) => i.delivery_method === 'Self Pickup');
 
     return {
-      monthlySeries: Array.from(mMap.values()).sort((a, b) => a.period.localeCompare(b.period)),
-      yearlySeries: Array.from(yMap.values()).sort((a, b) => a.period.localeCompare(b.period)),
-      deliveryBreakdown: {
+      dailySeries: Array.from(dMap.values()).sort((a, b) => a.period.localeCompare(b.period)),
+      monthlySeries: (dash?.charts?.monthlySeries as SupplierSeriesPoint[] | undefined) ??
+        Array.from(mMap.values()).sort((a, b) => a.period.localeCompare(b.period)),
+      yearlySeries: (dash?.charts?.yearlySeries as SupplierSeriesPoint[] | undefined) ??
+        Array.from(yMap.values()).sort((a, b) => a.period.localeCompare(b.period)),
+      deliveryBreakdown: (dash?.charts?.deliveryBreakdown as DeliveryBreakdown | undefined) ?? {
         company_delivered_count: compInvs.length,
         company_delivered_amount: compInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0),
         site_delivery_count: siteInvs.length,
@@ -160,14 +184,13 @@ export function SupplierDashboardCharts({
         self_pickup_amount: selfInvs.reduce((s, i) => s + Number(i.net_amount || 0), 0),
         total_delivery_charges: Number(k.total_delivery_charges || 0),
       },
+      filteredInvoices: fInvoices,
+      filteredPayments: fPayments,
     };
-  }, [dash?.charts, invoices, payments, incentives, k.total_delivery_charges]);
+  }, [dash?.charts, invoices, payments, incentives, filterFrom, filterTo, k.total_delivery_charges]);
 
-  const series = granularity === 'monthly' ? monthlySeries : yearlySeries;
-  const maxSeriesVal = Math.max(
-    ...series.flatMap((d) => [d.gross_purchases, d.net_purchases, d.payments, d.incentives_confirmed]),
-    1
-  );
+  const series = granularity === 'daily' ? dailySeries : granularity === 'monthly' ? monthlySeries : yearlySeries;
+  const maxSeriesVal = Math.max(...series.flatMap((d) => [d.net_purchases, d.payments]), 1);
 
   // Category Mix Donut segments (Net amounts after discount)
   const upvcVal = Number(cat.upvc_pprc?.net_purchase_amount ?? cat.upvc_pprc?.gross_sales ?? 0);
@@ -232,7 +255,7 @@ export function SupplierDashboardCharts({
     <div className="space-y-5">
       {/* Row 1: Trend Bar Graph + Category Share Donut */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Monthly / Yearly Purchase vs Payment vs Incentive Bar Chart */}
+        {/* Purchases & Payments Timeline Graph (2 Series + Date-Wise Breakdown) */}
         <div className="lg:col-span-2 bg-white border border-blue-200/80 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 mb-4">
             <div className="flex items-center gap-2.5">
@@ -240,11 +263,20 @@ export function SupplierDashboardCharts({
                 <BarChart3 className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="font-bold text-sm text-[#0b1f3a]">Purchases, Payments &amp; Incentives Graph</h3>
-                <p className="text-[11px] text-slate-500">Visual comparison across periods (Gross Purchases, Net Invoices, Payments, Incentives)</p>
+                <h3 className="font-bold text-sm text-[#0b1f3a]">Purchases &amp; Payments Timeline</h3>
+                <p className="text-[11px] text-slate-500">When &amp; how much purchasing happened vs when &amp; how much payments were made</p>
               </div>
             </div>
             <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setGranularity('daily')}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                  granularity === 'daily' ? 'bg-[#0b1f3a] text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                By Date
+              </button>
               <button
                 type="button"
                 onClick={() => setGranularity('monthly')}
@@ -269,87 +301,56 @@ export function SupplierDashboardCharts({
           {series.length === 0 ? (
             <div className="h-56 flex flex-col items-center justify-center text-xs text-slate-400 bg-slate-50/70 rounded-xl border border-dashed border-slate-200">
               <TrendingUp className="w-6 h-6 text-slate-300 mb-1.5" />
-              No invoice, payment, or incentive transactions in this date range yet.
+              No purchases or payments recorded in this date range yet.
             </div>
           ) : (
-            <>
-              <div className="flex flex-wrap items-center gap-4 text-[11px] mb-3">
-                <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-blue-600 inline-block" /> Gross Purchases
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-5 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                  <span className="w-3 h-3 rounded-sm bg-gradient-to-t from-blue-600 to-sky-400 inline-block" /> Purchasing (After Discount)
                 </span>
-                <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-indigo-500 inline-block" /> Net Purchases
-                </span>
-                <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" /> Payments Made
-                </span>
-                <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-violet-500 inline-block" /> Incentives Received
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                  <span className="w-3 h-3 rounded-sm bg-gradient-to-t from-emerald-600 to-teal-400 inline-block" /> Payments Made
                 </span>
               </div>
 
-              <div className="relative h-56 flex items-end gap-3 sm:gap-5 px-2 pt-6 pb-2 border-b border-slate-200 bg-gradient-to-t from-slate-50/60 to-transparent rounded-t-xl overflow-x-auto">
+              <div className="relative h-48 flex items-end gap-3 sm:gap-5 px-2 pt-6 pb-2 border-b border-slate-200 bg-gradient-to-t from-slate-50/60 to-transparent rounded-t-xl overflow-x-auto">
                 {series.map((pt, idx) => {
-                  const grossH = pt.gross_purchases > 0 ? Math.max(8, Math.round((pt.gross_purchases / maxSeriesVal) * 100)) : 0;
-                  const netH = pt.net_purchases > 0 ? Math.max(8, Math.round((pt.net_purchases / maxSeriesVal) * 100)) : 0;
+                  const purH = pt.net_purchases > 0 ? Math.max(8, Math.round((pt.net_purchases / maxSeriesVal) * 100)) : 0;
                   const payH = pt.payments > 0 ? Math.max(8, Math.round((pt.payments / maxSeriesVal) * 100)) : 0;
-                  const incH =
-                    pt.incentives_confirmed > 0 ? Math.max(8, Math.round((pt.incentives_confirmed / maxSeriesVal) * 100)) : 0;
 
                   return (
                     <div
                       key={pt.period}
                       onMouseEnter={() => setHoveredIdx(idx)}
                       onMouseLeave={() => setHoveredIdx(null)}
-                      className="flex-1 min-w-[110px] h-full flex flex-col items-center justify-end relative group"
+                      className="flex-1 min-w-[92px] h-full flex flex-col items-center justify-end relative group"
                     >
                       {hoveredIdx === idx && (
                         <div className="absolute -top-2 z-20 bg-[#0b1f3a] text-white text-[10px] rounded-xl px-2.5 py-2 shadow-lg whitespace-nowrap pointer-events-none">
                           <div className="font-bold text-blue-200 mb-0.5">{formatPeriodLabel(pt.period)}</div>
-                          <div>Gross: {formatCurrency(pt.gross_purchases, currencySymbol)}</div>
-                          <div>Net: {formatCurrency(pt.net_purchases, currencySymbol)}</div>
-                          <div>Paid: {formatCurrency(pt.payments, currencySymbol)}</div>
-                          <div>Incentive: {formatCurrency(pt.incentives_confirmed, currencySymbol)}</div>
+                          <div>Purchasing (Net): {formatCurrency(pt.net_purchases, currencySymbol)}</div>
+                          <div>Payments Made: {formatCurrency(pt.payments, currencySymbol)}</div>
                         </div>
                       )}
 
-                      <div className="w-full h-40 flex items-end justify-center gap-1.5 px-1">
-                        <div className="flex flex-col items-center justify-end h-full flex-1 max-w-[22px]">
-                          {pt.gross_purchases > 0 && (
-                            <span className="text-[9px] font-bold text-blue-700 mb-0.5">{compactAmount(pt.gross_purchases)}</span>
+                      <div className="w-full h-36 flex items-end justify-center gap-2 px-1">
+                        <div className="flex flex-col items-center justify-end h-full flex-1 max-w-[30px]">
+                          {pt.net_purchases > 0 && (
+                            <span className="text-[10px] font-bold text-blue-700 mb-0.5">{compactAmount(pt.net_purchases)}</span>
                           )}
                           <div
-                            style={{ height: `${grossH}%` }}
+                            style={{ height: `${purH}%` }}
                             className="w-full rounded-t-md bg-gradient-to-t from-blue-600 to-sky-400 transition-all duration-300 shadow-xs"
                           />
                         </div>
-                        <div className="flex flex-col items-center justify-end h-full flex-1 max-w-[22px]">
-                          {pt.net_purchases > 0 && (
-                            <span className="text-[9px] font-bold text-indigo-700 mb-0.5">{compactAmount(pt.net_purchases)}</span>
-                          )}
-                          <div
-                            style={{ height: `${netH}%` }}
-                            className="w-full rounded-t-md bg-gradient-to-t from-indigo-600 to-indigo-400 transition-all duration-300 shadow-xs"
-                          />
-                        </div>
-                        <div className="flex flex-col items-center justify-end h-full flex-1 max-w-[22px]">
+                        <div className="flex flex-col items-center justify-end h-full flex-1 max-w-[30px]">
                           {pt.payments > 0 && (
-                            <span className="text-[9px] font-bold text-emerald-700 mb-0.5">{compactAmount(pt.payments)}</span>
+                            <span className="text-[10px] font-bold text-emerald-700 mb-0.5">{compactAmount(pt.payments)}</span>
                           )}
                           <div
                             style={{ height: `${payH}%` }}
                             className="w-full rounded-t-md bg-gradient-to-t from-emerald-600 to-teal-400 transition-all duration-300 shadow-xs"
-                          />
-                        </div>
-                        <div className="flex flex-col items-center justify-end h-full flex-1 max-w-[22px]">
-                          {pt.incentives_confirmed > 0 && (
-                            <span className="text-[9px] font-bold text-violet-700 mb-0.5">
-                              {compactAmount(pt.incentives_confirmed)}
-                            </span>
-                          )}
-                          <div
-                            style={{ height: `${incH}%` }}
-                            className="w-full rounded-t-md bg-gradient-to-t from-violet-600 to-purple-400 transition-all duration-300 shadow-xs"
                           />
                         </div>
                       </div>
@@ -358,9 +359,9 @@ export function SupplierDashboardCharts({
                 })}
               </div>
 
-              <div className="flex gap-3 sm:gap-5 px-2 pt-2 overflow-x-auto">
+              <div className="flex gap-3 sm:gap-5 px-2 overflow-x-auto">
                 {series.map((pt) => (
-                  <div key={pt.period} className="flex-1 min-w-[110px] text-center">
+                  <div key={pt.period} className="flex-1 min-w-[92px] text-center">
                     <div className="text-xs font-bold text-slate-800">{formatPeriodLabel(pt.period)}</div>
                     <div className="text-[10px] text-slate-500">
                       {pt.invoice_count} Inv • {pt.payment_count} Pay
@@ -368,7 +369,52 @@ export function SupplierDashboardCharts({
                   </div>
                 ))}
               </div>
-            </>
+
+              {/* Dated Breakdown: When & How Much Purchases + Payments */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                <div className="bg-blue-50/50 border border-blue-200/80 rounded-xl p-3">
+                  <div className="flex items-center justify-between text-xs font-bold text-blue-950 mb-2">
+                    <span>Purchases ({filteredInvoices.length})</span>
+                    <span className="text-blue-700">{formatCurrency(k.total_net_invoices || 0, currencySymbol)}</span>
+                  </div>
+                  <div className="max-h-32 overflow-y-auto space-y-1.5 pr-1 text-[11px]">
+                    {filteredInvoices.map((inv) => (
+                      <div key={inv.id} className="flex items-center justify-between bg-white/90 border border-blue-100 rounded-lg px-2.5 py-1.5">
+                        <div>
+                          <span className="font-bold text-slate-800">{formatPeriodLabel(String(inv.invoice_date || '').slice(0, 10))}</span>
+                          <span className="text-slate-400 ml-1.5 font-mono">#{inv.invoice_number}</span>
+                        </div>
+                        <span className="font-bold text-blue-700">{formatCurrency(inv.net_amount || 0, currencySymbol)}</span>
+                      </div>
+                    ))}
+                    {filteredInvoices.length === 0 && (
+                      <div className="text-slate-400 text-center py-2">No purchase invoices yet.</div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-emerald-50/50 border border-emerald-200/80 rounded-xl p-3">
+                  <div className="flex items-center justify-between text-xs font-bold text-emerald-950 mb-2">
+                    <span>Payments Made ({filteredPayments.length})</span>
+                    <span className="text-emerald-700">{formatCurrency(k.total_payments_made || 0, currencySymbol)}</span>
+                  </div>
+                  <div className="max-h-32 overflow-y-auto space-y-1.5 pr-1 text-[11px]">
+                    {filteredPayments.map((pay) => (
+                      <div key={pay.id} className="flex items-center justify-between bg-white/90 border border-emerald-100 rounded-lg px-2.5 py-1.5">
+                        <div>
+                          <span className="font-bold text-slate-800">{formatPeriodLabel(String(pay.payment_date || '').slice(0, 10))}</span>
+                          <span className="text-slate-400 ml-1.5">{pay.payment_method}</span>
+                        </div>
+                        <span className="font-bold text-emerald-700">{formatCurrency(pay.amount || 0, currencySymbol)}</span>
+                      </div>
+                    ))}
+                    {filteredPayments.length === 0 && (
+                      <div className="text-slate-400 text-center py-2">No payments recorded yet.</div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
           )}
         </div>
 
