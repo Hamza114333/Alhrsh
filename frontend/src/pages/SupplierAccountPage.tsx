@@ -106,18 +106,28 @@ export default function SupplierAccountPage({ company }: Props) {
   const [adjustmentModalOpen, setAdjustmentModalOpen] = useState(false);
 
   const [loading, setLoading] = useState(false);
+  const [suppliersLoading, setSuppliersLoading] = useState(true);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
 
   const activeSupplier = suppliers.find((s) => s.id === selectedSupplierId) || null;
 
   async function loadSuppliers(preferredId?: number) {
-    const res = await apiFetch<{ suppliers: SupplierAccount[] }>('/api/suppliers');
-    setSuppliers(res.suppliers);
-    if (preferredId) {
-      setSelectedSupplierId(preferredId);
-    } else if (!selectedSupplierId && res.suppliers.length > 0) {
-      setSelectedSupplierId(res.suppliers[0].id);
+    setSuppliersLoading(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ suppliers: SupplierAccount[] }>('/api/suppliers');
+      const list = Array.isArray(res?.suppliers) ? res.suppliers : [];
+      setSuppliers(list);
+      if (preferredId && list.some((s) => s.id === preferredId)) {
+        setSelectedSupplierId(preferredId);
+      } else if (list.length > 0 && (!selectedSupplierId || !list.some((s) => s.id === selectedSupplierId))) {
+        setSelectedSupplierId(list[0].id);
+      }
+    } catch (e: any) {
+      setError(e?.message || 'Failed to load supplier accounts');
+    } finally {
+      setSuppliersLoading(false);
     }
   }
 
@@ -174,7 +184,7 @@ export default function SupplierAccountPage({ company }: Props) {
   }
 
   useEffect(() => {
-    loadSuppliers().catch((e) => setError(e.message));
+    loadSuppliers();
   }, []);
 
   useEffect(() => {
@@ -385,6 +395,34 @@ export default function SupplierAccountPage({ company }: Props) {
 
       {error && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{error}</div>}
       {msg && <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-xl text-sm">{msg}</div>}
+
+      {suppliersLoading && !activeSupplier && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm text-slate-500">
+          Loading Supplier Account Management...
+        </div>
+      )}
+
+      {!suppliersLoading && !activeSupplier && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3">
+          <div className="text-sm font-semibold text-slate-800">No active supplier account loaded yet.</div>
+          <div className="flex justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => loadSuppliers()}
+              className="px-4 py-2 rounded-lg bg-navy-900 text-white text-xs font-semibold cursor-pointer"
+            >
+              Reload Supplier Account
+            </button>
+            <button
+              type="button"
+              onClick={() => setSupplierModal({ open: true })}
+              className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              + Add Company
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ==================== TAB 1: DASHBOARD OVERVIEW ==================== */}
       {tab === 'dashboard' && activeSupplier && (

@@ -1,4 +1,4 @@
-import { getDb, logAudit } from '../db.js';
+import { getDb, logAudit, seedSupplierAccountsIfEmpty } from '../db.js';
 import { getXlsx } from '../excelHelper.js';
 import { roundMoney } from '../pricingHelper.js';
 
@@ -353,7 +353,7 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
 // ==================== SUPPLIER ACCOUNTS REGISTRY ====================
 export function listSuppliers(_req, res) {
   const db = getDb();
-  const suppliers = db
+  let suppliers = db
     .prepare(
       `SELECT sa.*, b.name AS linked_brand_name,
          (SELECT COUNT(*) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS invoice_count,
@@ -365,6 +365,21 @@ export function listSuppliers(_req, res) {
        ORDER BY sa.id ASC`
     )
     .all();
+  if (suppliers.length === 0) {
+    seedSupplierAccountsIfEmpty();
+    suppliers = db
+      .prepare(
+        `SELECT sa.*, b.name AS linked_brand_name,
+           (SELECT COUNT(*) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS invoice_count,
+           (SELECT COALESCE(SUM(si.net_amount), 0) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS total_net_invoices,
+           (SELECT COALESCE(SUM(sp.amount), 0) FROM supplier_payments sp WHERE sp.supplier_id = sa.id) AS total_payments
+         FROM supplier_accounts sa
+         LEFT JOIN brands b ON b.id = sa.brand_id
+         WHERE sa.is_active = 1
+         ORDER BY sa.id ASC`
+      )
+      .all();
+  }
   res.json({ suppliers });
 }
 

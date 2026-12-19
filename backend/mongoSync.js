@@ -7,6 +7,7 @@ import {
   isMongoPrimaryMode,
   logAudit,
   peekDirtyTables,
+  seedSupplierAccountsIfEmpty,
   setSuppressDirtyTracking,
 } from './db.js';
 
@@ -328,6 +329,7 @@ export async function restoreFromMongo(actor = null) {
   }
 
   initSchema();
+  seedSupplierAccountsIfEmpty();
   const counts = Object.fromEntries(SYNC_TABLES.map((t) => [t, (snapshot[t] || []).length]));
   if (actor) {
     logAudit(actor, 'MONGODB_RESTORE', 'system', 'mongodb', `Restored database from MongoDB (${cfg.db_name})`, counts);

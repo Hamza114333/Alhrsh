@@ -109,6 +109,7 @@ app.get('/api/auth/session', (req, res, next) => {
 
 // Ensure database engine + MongoDB Atlas state are ready, and flush dirty collections after mutations
 app.use('/api', async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   try {
     await ensureAppReady();
     await refreshFromMongoIfStaleOnServerless();
