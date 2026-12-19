@@ -367,3 +367,98 @@ export interface PointsLedgerEntry {
   description: string;
   created_at: string;
 }
+
+export interface SupplierAccount {
+  id: number;
+  brand_id: number | null;
+  code: string;
+  name: string;
+  default_fixed_discount_pct: number;
+  eligible_categories_label: string;
+  non_eligible_categories_label: string;
+  opening_balance: number;
+  notes: string;
+  is_active: number;
+  invoice_count?: number;
+  total_net_invoices?: number;
+  total_payments?: number;
+}
+
+export type SupplierReconciliationStatus = 'Matched' | 'Not Matched' | 'Pending Verification' | 'Disputed';
+
+export interface SupplierInvoice {
+  id: number;
+  supplier_id: number;
+  invoice_date: string;
+  invoice_number: string;
+  gross_amount: number;
+  fixed_discount_pct: number;
+  fixed_discount_amount: number;
+  net_amount: number;
+  upvc_pprc_amount: number;
+  upvc_pprc_discount_pct: number;
+  upvc_pprc_discount_amount: number;
+  water_tanks_amount: number;
+  water_tanks_discount_pct: number;
+  water_tanks_discount_amount: number;
+  other_items_amount: number;
+  other_items_discount_pct: number;
+  other_items_discount_amount: number;
+  other_items_subtype: string;
+  delivery_method: 'Company Delivered' | 'Self Pickup';
+  delivery_date: string;
+  delivery_charges: number;
+  delivery_notes: string;
+  issue_status: string;
+  ledger_matched: number;
+  reconciliation_status: SupplierReconciliationStatus;
+  reconciliation_notes: string;
+  notes: string;
+}
+
+export interface SupplierPayment {
+  id: number;
+  supplier_id: number;
+  payment_date: string;
+  amount: number;
+  payment_method: 'Bank Transfer' | 'Cash';
+  reference_number: string;
+  notes: string;
+  ledger_deducted: number;
+  verification_status: 'Verified' | 'Pending Verification';
+  reconciliation_status: SupplierReconciliationStatus;
+  reconciliation_notes: string;
+}
+
+export interface SupplierIncentive {
+  id: number;
+  supplier_id: number;
+  incentive_date: string;
+  period_type: 'Month' | 'Quarter' | 'Year';
+  period_label: string;
+  period_start: string;
+  period_end: string;
+  eligible_sales_snapshot: number;
+  amount: number;
+  reference_number: string;
+  status: 'Received' | 'Pending' | 'Adjusted in Account';
+  linked_invoice_id: number | null;
+  linked_invoice_number?: string | null;
+  reconciliation_matched: number;
+  reconciliation_notes: string;
+  notes: string;
+}
+
+export interface SupplierAdjustment {
+  id: number;
+  supplier_id: number;
+  adjustment_date: string;
+  adjustment_type: 'Credit' | 'Debit';
+  amount: number;
+  reference_number: string;
+  description: string;
+  incentive_id: number | null;
+  reconciliation_status: SupplierReconciliationStatus;
+  notes: string;
+}
+

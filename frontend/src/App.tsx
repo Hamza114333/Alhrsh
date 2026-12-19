@@ -20,6 +20,7 @@ import {
   Crown,
   ReceiptText,
   KeyRound,
+  Landmark,
 } from 'lucide-react';
 import { apiFetch, HAS_EXTERNAL_API, setToken } from './api';
 import { hasAnyPermission, hasPermission } from './permissions';
@@ -41,6 +42,7 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const ShopItemsPage = lazy(() => import('./pages/ShopItemsPage'));
 const LoyaltyAdminPage = lazy(() => import('./pages/LoyaltyAdminPage'));
 const PlumberPortalPage = lazy(() => import('./pages/PlumberPortalPage'));
+const SupplierAccountPage = lazy(() => import('./pages/SupplierAccountPage'));
 
 const PageLoader = (
   <div className="py-16 flex items-center justify-center text-sm text-slate-500">Loading module...</div>
@@ -48,6 +50,7 @@ const PageLoader = (
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'supplier-accounts', label: 'Dura Flow Account', icon: Landmark },
   { id: 'loyalty', label: 'Plumber Loyalty & Rewards', icon: Award },
   { id: 'billing', label: 'Quick Billing & Invoices', icon: Receipt },
   { id: 'quotations', label: 'Quotations', icon: FileText },
@@ -174,6 +177,8 @@ export default function App() {
     switch (navId) {
       case 'dashboard':
         return true;
+      case 'supplier-accounts':
+        return hasPermission(curUser, 'manage_suppliers');
       case 'loyalty':
         return hasPermission(curUser, 'manage_loyalty');
       case 'billing':
@@ -511,6 +516,7 @@ export default function App() {
           {page === 'pricelists' && <PriceListsPage user={user} currencySymbol={sym} />}
           {page === 'customers' && <CustomersPage user={user} currencySymbol={sym} />}
           {page === 'loyalty' && <LoyaltyAdminPage currencySymbol={sym} />}
+          {page === 'supplier-accounts' && <SupplierAccountPage company={company} />}
           {page === 'reports' && <ReportsPage company={company} />}
           {page === 'settings' && <SettingsPage user={user} company={company} onCompanyUpdated={loadCompany} />}
           </Suspense>

@@ -35,6 +35,11 @@ export const SYNC_TABLES = [
   'reward_milestones',
   'reward_redemptions',
   'points_ledger',
+  'supplier_accounts',
+  'supplier_invoices',
+  'supplier_payments',
+  'supplier_incentives',
+  'supplier_adjustments',
   'audit_logs',
 ];
 

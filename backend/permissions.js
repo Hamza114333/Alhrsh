@@ -60,6 +60,12 @@ export const AVAILABLE_PERMISSIONS = [
     description: 'Manage plumbers, verify referrals, edit referred sales, and approve reward redemptions',
   },
   {
+    key: 'manage_suppliers',
+    label: 'Supplier Accounts & Incentives',
+    group: 'Supplier Accounts',
+    description: 'Manage company purchase invoices (Dura Flow & others), payments, incentives, ledger & reconciliation',
+  },
+  {
     key: 'view_reports',
     label: 'View & Export Reports',
     group: 'Reports & Audit',

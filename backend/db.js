@@ -721,6 +721,114 @@ export function initSchema() {
       details_json TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    -- Reusable Supplier Account & Incentive Management Module (Dura Flow & future companies)
+    CREATE TABLE IF NOT EXISTS supplier_accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      brand_id INTEGER REFERENCES brands(id) ON DELETE SET NULL,
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL UNIQUE,
+      default_fixed_discount_pct REAL NOT NULL DEFAULT 20,
+      eligible_categories_label TEXT NOT NULL DEFAULT 'uPVC & PPRC Items',
+      non_eligible_categories_label TEXT NOT NULL DEFAULT 'Water Tanks, Flush Tanks, Manhole Covers, Garden Pipes, Other Items',
+      opening_balance REAL NOT NULL DEFAULT 0,
+      notes TEXT DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS supplier_invoices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      supplier_id INTEGER NOT NULL REFERENCES supplier_accounts(id) ON DELETE CASCADE,
+      invoice_date TEXT NOT NULL DEFAULT (date('now')),
+      invoice_number TEXT NOT NULL,
+      gross_amount REAL NOT NULL DEFAULT 0,
+      fixed_discount_pct REAL NOT NULL DEFAULT 0,
+      fixed_discount_amount REAL NOT NULL DEFAULT 0,
+      net_amount REAL NOT NULL DEFAULT 0,
+      upvc_pprc_amount REAL NOT NULL DEFAULT 0,
+      upvc_pprc_discount_pct REAL NOT NULL DEFAULT 0,
+      upvc_pprc_discount_amount REAL NOT NULL DEFAULT 0,
+      water_tanks_amount REAL NOT NULL DEFAULT 0,
+      water_tanks_discount_pct REAL NOT NULL DEFAULT 0,
+      water_tanks_discount_amount REAL NOT NULL DEFAULT 0,
+      other_items_amount REAL NOT NULL DEFAULT 0,
+      other_items_discount_pct REAL NOT NULL DEFAULT 0,
+      other_items_discount_amount REAL NOT NULL DEFAULT 0,
+      other_items_subtype TEXT DEFAULT '',
+      delivery_method TEXT NOT NULL DEFAULT 'Company Delivered',
+      delivery_date TEXT DEFAULT '',
+      delivery_charges REAL NOT NULL DEFAULT 0,
+      delivery_notes TEXT DEFAULT '',
+      issue_status TEXT NOT NULL DEFAULT 'Clear',
+      ledger_matched INTEGER NOT NULL DEFAULT 0,
+      reconciliation_status TEXT NOT NULL DEFAULT 'Pending Verification',
+      reconciliation_notes TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(supplier_id, invoice_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_supp_inv_supplier_date ON supplier_invoices(supplier_id, invoice_date);
+
+    CREATE TABLE IF NOT EXISTS supplier_payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      supplier_id INTEGER NOT NULL REFERENCES supplier_accounts(id) ON DELETE CASCADE,
+      payment_date TEXT NOT NULL DEFAULT (date('now')),
+      amount REAL NOT NULL DEFAULT 0,
+      payment_method TEXT NOT NULL DEFAULT 'Bank Transfer',
+      reference_number TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      ledger_deducted INTEGER NOT NULL DEFAULT 0,
+      verification_status TEXT NOT NULL DEFAULT 'Pending Verification',
+      reconciliation_status TEXT NOT NULL DEFAULT 'Pending Verification',
+      reconciliation_notes TEXT DEFAULT '',
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_supp_pay_supplier_date ON supplier_payments(supplier_id, payment_date);
+
+    CREATE TABLE IF NOT EXISTS supplier_incentives (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      supplier_id INTEGER NOT NULL REFERENCES supplier_accounts(id) ON DELETE CASCADE,
+      incentive_date TEXT NOT NULL DEFAULT (date('now')),
+      period_type TEXT NOT NULL DEFAULT 'Month',
+      period_label TEXT NOT NULL DEFAULT '',
+      period_start TEXT DEFAULT '',
+      period_end TEXT DEFAULT '',
+      eligible_sales_snapshot REAL NOT NULL DEFAULT 0,
+      amount REAL NOT NULL DEFAULT 0,
+      reference_number TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Pending',
+      linked_invoice_id INTEGER REFERENCES supplier_invoices(id) ON DELETE SET NULL,
+      reconciliation_matched INTEGER NOT NULL DEFAULT 0,
+      reconciliation_notes TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_supp_inc_supplier_date ON supplier_incentives(supplier_id, incentive_date);
+
+    CREATE TABLE IF NOT EXISTS supplier_adjustments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      supplier_id INTEGER NOT NULL REFERENCES supplier_accounts(id) ON DELETE CASCADE,
+      adjustment_date TEXT NOT NULL DEFAULT (date('now')),
+      adjustment_type TEXT NOT NULL DEFAULT 'Credit',
+      amount REAL NOT NULL DEFAULT 0,
+      reference_number TEXT DEFAULT '',
+      description TEXT NOT NULL,
+      incentive_id INTEGER REFERENCES supplier_incentives(id) ON DELETE SET NULL,
+      reconciliation_status TEXT NOT NULL DEFAULT 'Matched',
+      notes TEXT DEFAULT '',
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_supp_adj_supplier_date ON supplier_adjustments(supplier_id, adjustment_date);
   `);
 
   // Safe migrations for existing databases
@@ -1118,6 +1226,34 @@ function seedLoyaltyIfEmpty() {
   }
 }
 
+export function seedSupplierAccountsIfEmpty() {
+  const existing = db.prepare('SELECT id FROM supplier_accounts LIMIT 1').get();
+  if (!existing) {
+    const dfBrand = db.prepare("SELECT id FROM brands WHERE LOWER(name) = 'dura flow' LIMIT 1").get();
+    db.prepare(
+      `INSERT INTO supplier_accounts (
+        brand_id, code, name, default_fixed_discount_pct,
+        eligible_categories_label, non_eligible_categories_label,
+        opening_balance, notes, is_active
+      ) VALUES (?, 'DURAFLOW', 'Dura Flow', 20, 'uPVC & PPRC Items', 'Water Tanks, Flush Tanks, Manhole Covers, Garden Pipes, Other Items', 0, 'Primary Dura Flow supplier purchase account, incentives & ledger reconciliation', 1)`
+    ).run(dfBrand ? dfBrand.id : null);
+  }
+
+  // Ensure built-in Manager role has manage_suppliers permission on existing databases
+  const mgr = db.prepare("SELECT id, permissions_json FROM roles WHERE name = 'Manager'").get();
+  if (mgr) {
+    try {
+      const parsed = JSON.parse(mgr.permissions_json || '[]');
+      if (Array.isArray(parsed) && !parsed.includes('manage_suppliers')) {
+        parsed.push('manage_suppliers');
+        db.prepare('UPDATE roles SET permissions_json = ? WHERE id = ?').run(JSON.stringify(parsed), mgr.id);
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export function seedIfEmpty() {
   initSchema();
   const userCount = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
@@ -1125,6 +1261,7 @@ export function seedIfEmpty() {
     seedShopItemsIfEmpty();
     ensureBrandProductLinesBackfill();
     seedLoyaltyIfEmpty();
+    seedSupplierAccountsIfEmpty();
     return;
   }
 
@@ -1418,6 +1555,7 @@ export function seedIfEmpty() {
     seedShopItemsIfEmpty();
     ensureBrandProductLinesBackfill();
     seedLoyaltyIfEmpty();
+    seedSupplierAccountsIfEmpty();
     logAudit({ id: 1, username: 'admin', role: 'Admin' }, 'SYSTEM_SEED', 'system', 'init', 'Initialized ALHRSH Billing & Quotation System with default catalog, historical price lists, and sample records');
 
     db.exec('COMMIT');

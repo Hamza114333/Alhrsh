@@ -17,6 +17,7 @@ import reportRoutes from './routes/reportRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import loyaltyRoutes from './routes/loyaltyRoutes.js';
 import plumberPortalRoutes from './routes/plumberPortalRoutes.js';
+import supplierAccountRoutes from './routes/supplierAccountRoutes.js';
 import mongodbRoutes from './routes/mongodbRoutes.js';
 
 const __filename = import.meta.url
@@ -139,6 +140,7 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/mongodb', mongodbRoutes);
 app.use('/api/loyalty', loyaltyRoutes);
 app.use('/api/plumber', plumberPortalRoutes);
+app.use('/api/suppliers', supplierAccountRoutes);
 
 // Serve built React frontend locally when frontend/dist exists
 const distCandidates = [

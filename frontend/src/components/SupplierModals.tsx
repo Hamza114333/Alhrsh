@@ -1,0 +1,915 @@
+import React, { useEffect, useState } from 'react';
+import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import { apiFetch, formatCurrency } from '../api';
+import {
+  SupplierAccount,
+  SupplierIncentive,
+  SupplierInvoice,
+  SupplierPayment,
+  SupplierReconciliationStatus,
+} from '../types';
+
+export function SupplierAccountModal({
+  initial,
+  onClose,
+  onSaved,
+}: {
+  initial?: SupplierAccount | null;
+  onClose: () => void;
+  onSaved: (id?: number) => void;
+}) {
+  const [name, setName] = useState(initial?.name || '');
+  const [code, setCode] = useState(initial?.code || '');
+  const [defaultDisc, setDefaultDisc] = useState(String(initial?.default_fixed_discount_pct ?? 20));
+  const [openingBal, setOpeningBal] = useState(String(initial?.opening_balance ?? 0));
+  const [eligibleLabel, setEligibleLabel] = useState(initial?.eligible_categories_label || 'uPVC & PPRC Items');
+  const [nonEligibleLabel, setNonEligibleLabel] = useState(
+    initial?.non_eligible_categories_label || 'Water Tanks, Flush Tanks, Manhole Covers, Garden Pipes, Other Items'
+  );
+  const [notes, setNotes] = useState(initial?.notes || '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr('');
+    try {
+      const payload = {
+        name,
+        code: code || name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase(),
+        default_fixed_discount_pct: Number(defaultDisc || 0),
+        opening_balance: Number(openingBal || 0),
+        eligible_categories_label: eligibleLabel,
+        non_eligible_categories_label: nonEligibleLabel,
+        notes,
+      };
+      if (initial) {
+        await apiFetch(`/api/suppliers/${initial.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        onSaved(initial.id);
+      } else {
+        const res = await apiFetch<{ id: number }>('/api/suppliers', { method: 'POST', body: JSON.stringify(payload) });
+        onSaved(res.id);
+      }
+    } catch (e: any) {
+      setErr(e.message || 'Failed to save supplier account');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl w-full max-w-lg shadow-xl overflow-hidden">
+        <div className="px-5 py-4 bg-navy-900 text-white flex justify-between items-center">
+          <h3 className="font-semibold text-sm">{initial ? `Edit ${initial.name} Account` : 'Add Company / Supplier Account'}</h3>
+          <button type="button" onClick={onClose} className="text-slate-300 hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5 text-sm">
+          {err && <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg text-xs">{err}</div>}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Company / Supplier Name *</label>
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g., Popular Pipes"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Account Code *</label>
+              <input
+                type="text"
+                required
+                disabled={Boolean(initial)}
+                value={code}
+                onChange={(e) => setCode(e.target.value.toUpperCase())}
+                placeholder="e.g., POPULAR"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono disabled:bg-slate-100"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Default Fixed Discount (%)</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max="100"
+                value={defaultDisc}
+                onChange={(e) => setDefaultDisc(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Opening Balance</label>
+              <input
+                type="number"
+                step="0.01"
+                value={openingBal}
+                onChange={(e) => setOpeningBal(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Incentive-Eligible Categories</label>
+            <input
+              type="text"
+              value={eligibleLabel}
+              onChange={(e) => setEligibleLabel(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Non-Eligible Categories</label>
+            <input
+              type="text"
+              value={nonEligibleLabel}
+              onChange={(e) => setNonEligibleLabel(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Notes</label>
+            <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold cursor-pointer">
+              Cancel
+            </button>
+            <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-navy-900 text-white text-xs font-semibold cursor-pointer">
+              {busy ? 'Saving...' : 'Save Supplier Account'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function SupplierInvoiceModal({
+  supplier,
+  initial,
+  currencySymbol = 'Rs.',
+  onClose,
+  onSaved,
+}: {
+  supplier: SupplierAccount;
+  initial?: SupplierInvoice | null;
+  currencySymbol?: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [invoiceDate, setInvoiceDate] = useState(initial?.invoice_date || new Date().toISOString().slice(0, 10));
+  const [invoiceNumber, setInvoiceNumber] = useState(initial?.invoice_number || '');
+  const [grossAmount, setGrossAmount] = useState(initial ? String(initial.gross_amount) : '');
+
+  const [upvcAmt, setUpvcAmt] = useState(initial ? String(initial.upvc_pprc_amount) : '0');
+  const [upvcDiscPct, setUpvcDiscPct] = useState(initial ? String(initial.upvc_pprc_discount_pct) : String(supplier.default_fixed_discount_pct ?? 20));
+  const [upvcDiscAmt, setUpvcDiscAmt] = useState(initial ? String(initial.upvc_pprc_discount_amount) : '0');
+
+  const [tanksAmt, setTanksAmt] = useState(initial ? String(initial.water_tanks_amount) : '0');
+  const [tanksDiscPct, setTanksDiscPct] = useState(initial ? String(initial.water_tanks_discount_pct) : '0');
+  const [tanksDiscAmt, setTanksDiscAmt] = useState(initial ? String(initial.water_tanks_discount_amount) : '0');
+
+  const [otherAmt, setOtherAmt] = useState(initial ? String(initial.other_items_amount) : '0');
+  const [otherDiscPct, setOtherDiscPct] = useState(initial ? String(initial.other_items_discount_pct) : '0');
+  const [otherDiscAmt, setOtherDiscAmt] = useState(initial ? String(initial.other_items_discount_amount) : '0');
+  const [otherSubtype, setOtherSubtype] = useState(initial?.other_items_subtype || '');
+
+  const [deliveryMethod, setDeliveryMethod] = useState<'Company Delivered' | 'Self Pickup'>(initial?.delivery_method || 'Company Delivered');
+  const [deliveryDate, setDeliveryDate] = useState(initial?.delivery_date || '');
+  const [deliveryCharges, setDeliveryCharges] = useState(initial ? String(initial.delivery_charges || 0) : '0');
+  const [deliveryNotes, setDeliveryNotes] = useState(initial?.delivery_notes || '');
+
+  const [issueStatus, setIssueStatus] = useState(initial?.issue_status || 'Clear');
+  const [ledgerMatched, setLedgerMatched] = useState(Boolean(initial?.ledger_matched));
+  const [reconcilStatus, setReconcilStatus] = useState<SupplierReconciliationStatus>(initial?.reconciliation_status || 'Pending Verification');
+  const [notes, setNotes] = useState(initial?.notes || '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  const gross = Number(grossAmount || 0);
+  const nUpvc = Number(upvcAmt || 0);
+  const nTanks = Number(tanksAmt || 0);
+  const nOther = Number(otherAmt || 0);
+  const catSum = Math.round((nUpvc + nTanks + nOther) * 100) / 100;
+  const diff = Math.round((gross - catSum) * 100) / 100;
+  const isMatchedSum = gross > 0 && Math.abs(diff) <= 1;
+
+  const totalDiscAmt = Math.round((Number(upvcDiscAmt || 0) + Number(tanksDiscAmt || 0) + Number(otherDiscAmt || 0)) * 100) / 100;
+  const fixedDiscPct = gross > 0 ? Math.round((totalDiscAmt / gross) * 10000) / 100 : 0;
+  const netAmt = Math.max(0, Math.round((gross - totalDiscAmt) * 100) / 100);
+
+  function updateCategoryAmount(cat: 'upvc' | 'tanks' | 'other', rawVal: string) {
+    const num = Number(rawVal || 0);
+    if (cat === 'upvc') {
+      setUpvcAmt(rawVal);
+      const p = Number(upvcDiscPct || 0);
+      setUpvcDiscAmt(String(Math.round(((num * p) / 100) * 100) / 100));
+    } else if (cat === 'tanks') {
+      setTanksAmt(rawVal);
+      const p = Number(tanksDiscPct || 0);
+      setTanksDiscAmt(String(Math.round(((num * p) / 100) * 100) / 100));
+    } else {
+      setOtherAmt(rawVal);
+      const p = Number(otherDiscPct || 0);
+      setOtherDiscAmt(String(Math.round(((num * p) / 100) * 100) / 100));
+    }
+  }
+
+  function updateCategoryPct(cat: 'upvc' | 'tanks' | 'other', rawPct: string) {
+    const p = Number(rawPct || 0);
+    if (cat === 'upvc') {
+      setUpvcDiscPct(rawPct);
+      setUpvcDiscAmt(String(Math.round(((nUpvc * p) / 100) * 100) / 100));
+    } else if (cat === 'tanks') {
+      setTanksDiscPct(rawPct);
+      setTanksDiscAmt(String(Math.round(((nTanks * p) / 100) * 100) / 100));
+    } else {
+      setOtherDiscPct(rawPct);
+      setOtherDiscAmt(String(Math.round(((nOther * p) / 100) * 100) / 100));
+    }
+  }
+
+  function updateCategoryDiscAmt(cat: 'upvc' | 'tanks' | 'other', rawAmt: string) {
+    const d = Number(rawAmt || 0);
+    if (cat === 'upvc') {
+      setUpvcDiscAmt(rawAmt);
+      setUpvcDiscPct(nUpvc > 0 ? String(Math.round((d / nUpvc) * 10000) / 100) : '0');
+    } else if (cat === 'tanks') {
+      setTanksDiscAmt(rawAmt);
+      setTanksDiscPct(nTanks > 0 ? String(Math.round((d / nTanks) * 10000) / 100) : '0');
+    } else {
+      setOtherDiscAmt(rawAmt);
+      setOtherDiscPct(nOther > 0 ? String(Math.round((d / nOther) * 10000) / 100) : '0');
+    }
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isMatchedSum) {
+      setErr(`Category amounts total (${catSum}) must equal Invoice Total Amount (${gross}).`);
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    try {
+      const payload = {
+        invoice_date: invoiceDate,
+        invoice_number: invoiceNumber.trim(),
+        gross_amount: gross,
+        fixed_discount_pct: fixedDiscPct,
+        fixed_discount_amount: totalDiscAmt,
+        upvc_pprc_amount: nUpvc,
+        upvc_pprc_discount_pct: Number(upvcDiscPct || 0),
+        upvc_pprc_discount_amount: Number(upvcDiscAmt || 0),
+        water_tanks_amount: nTanks,
+        water_tanks_discount_pct: Number(tanksDiscPct || 0),
+        water_tanks_discount_amount: Number(tanksDiscAmt || 0),
+        other_items_amount: nOther,
+        other_items_discount_pct: Number(otherDiscPct || 0),
+        other_items_discount_amount: Number(otherDiscAmt || 0),
+        other_items_subtype: otherSubtype,
+        delivery_method: deliveryMethod,
+        delivery_date: deliveryDate,
+        delivery_charges: Number(deliveryCharges || 0),
+        delivery_notes: deliveryNotes,
+        issue_status: issueStatus,
+        ledger_matched: ledgerMatched,
+        reconciliation_status: ledgerMatched ? 'Matched' : reconcilStatus,
+        notes,
+      };
+      if (initial) {
+        await apiFetch(`/api/suppliers/${supplier.id}/invoices/${initial.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+      } else {
+        await apiFetch(`/api/suppliers/${supplier.id}/invoices`, { method: 'POST', body: JSON.stringify(payload) });
+      }
+      onSaved();
+    } catch (e: any) {
+      setErr(e.message || 'Failed to save invoice');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl w-full max-w-3xl shadow-2xl overflow-hidden my-6">
+        <div className="px-6 py-4 bg-navy-900 text-white flex justify-between items-center">
+          <div>
+            <h3 className="font-bold text-base">{initial ? `Edit Invoice #${initial.invoice_number}` : `Add New ${supplier.name} Purchase Invoice`}</h3>
+            <p className="text-xs text-blue-200">Divide gross amount across categories so only eligible uPVC &amp; PPRC sales count toward incentives</p>
+          </div>
+          <button type="button" onClick={onClose} className="text-slate-300 hover:text-white cursor-pointer">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[82vh] overflow-y-auto text-sm">
+          {err && <div className="bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-lg text-xs">{err}</div>}
+
+          {/* A. Invoice Information */}
+          <div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-navy-900 mb-2.5">A. Invoice Information</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Invoice Date *</label>
+                <input type="date" required value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Unique Invoice Number *</label>
+                <input
+                  type="text"
+                  required
+                  value={invoiceNumber}
+                  onChange={(e) => setInvoiceNumber(e.target.value)}
+                  placeholder="e.g., DF-2026-001"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Invoice Total Amount ({currencySymbol}) *</label>
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  step="0.01"
+                  value={grossAmount}
+                  onChange={(e) => setGrossAmount(e.target.value)}
+                  placeholder="Gross invoice total"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* B & C. Category Breakdown + Category-wise Discounts */}
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-navy-900">B &amp; C. Product Category Breakdown &amp; Category Discounts</h4>
+                <p className="text-[11px] text-slate-500">Zero discount (0%) is allowed per category. Sum must match Invoice Total Amount.</p>
+              </div>
+              {gross > 0 && (
+                <button
+                  type="button"
+                  onClick={() => updateCategoryAmount('upvc', String(gross))}
+                  className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                >
+                  Put 100% in uPVC &amp; PPRC
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {/* uPVC & PPRC */}
+              <div className="bg-white border border-emerald-200 rounded-lg p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-emerald-900">1. uPVC &amp; PPRC Items</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">Incentive Eligible</span>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">Category Amount</label>
+                  <input type="number" min="0" step="0.01" value={upvcAmt} onChange={(e) => updateCategoryAmount('upvc', e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold" />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount %</label>
+                    <input type="number" min="0" max="100" step="0.01" value={upvcDiscPct} onChange={(e) => updateCategoryPct('upvc', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount {currencySymbol}</label>
+                    <input type="number" min="0" step="0.01" value={upvcDiscAmt} onChange={(e) => updateCategoryDiscAmt('upvc', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                  </div>
+                </div>
+              </div>
+
+              {/* Water Tanks */}
+              <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900">2. Water Tanks</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">Non-Eligible</span>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">Category Amount</label>
+                  <input type="number" min="0" step="0.01" value={tanksAmt} onChange={(e) => updateCategoryAmount('tanks', e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold" />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount %</label>
+                    <input type="number" min="0" max="100" step="0.01" value={tanksDiscPct} onChange={(e) => updateCategoryPct('tanks', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount {currencySymbol}</label>
+                    <input type="number" min="0" step="0.01" value={tanksDiscAmt} onChange={(e) => updateCategoryDiscAmt('tanks', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                  </div>
+                </div>
+              </div>
+
+              {/* Other Items */}
+              <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900">3. Other Items</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">Non-Eligible</span>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">Category Amount</label>
+                  <input type="number" min="0" step="0.01" value={otherAmt} onChange={(e) => updateCategoryAmount('other', e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold" />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount %</label>
+                    <input type="number" min="0" max="100" step="0.01" value={otherDiscPct} onChange={(e) => updateCategoryPct('other', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount {currencySymbol}</label>
+                    <input type="number" min="0" step="0.01" value={otherDiscAmt} onChange={(e) => updateCategoryDiscAmt('other', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={otherSubtype}
+                  onChange={(e) => setOtherSubtype(e.target.value)}
+                  placeholder="Flush Tanks, Manhole Covers, Garden Pipe..."
+                  className="w-full px-2 py-1 border border-slate-200 rounded text-[11px]"
+                />
+              </div>
+            </div>
+
+            {/* Match Summary Bar */}
+            <div
+              className={`rounded-lg px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 border ${
+                isMatchedSum ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                {isMatchedSum ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <AlertCircle className="w-4 h-4 text-amber-600" />}
+                {isMatchedSum
+                  ? `Categories match Invoice Total (${formatCurrency(gross, currencySymbol)})`
+                  : `Category Total: ${formatCurrency(catSum, currencySymbol)} vs Invoice Total: ${formatCurrency(gross, currencySymbol)} (Diff: ${formatCurrency(diff, currencySymbol)})`}
+              </div>
+              <div className="flex items-center gap-4">
+                <span>
+                  Fixed Discount: <strong>{fixedDiscPct}%</strong> ({formatCurrency(totalDiscAmt, currencySymbol)})
+                </span>
+                <span>
+                  Net Invoice: <strong className="text-navy-900">{formatCurrency(netAmt, currencySymbol)}</strong>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* D. Delivery Information */}
+          <div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-navy-900 mb-2">D. Delivery Information</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Delivery Method</label>
+                <select value={deliveryMethod} onChange={(e) => setDeliveryMethod(e.target.value as any)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white">
+                  <option value="Company Delivered">Company Delivered (Dura Flow delivered to our address)</option>
+                  <option value="Self Pickup">Self Pickup (Picked up from Dura Flow shop/warehouse)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Delivery Date</label>
+                <input type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Delivery Charges ({currencySymbol})</label>
+                <input type="number" min="0" step="0.01" value={deliveryCharges} onChange={(e) => setDeliveryCharges(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs" />
+              </div>
+            </div>
+            <input
+              type="text"
+              value={deliveryNotes}
+              onChange={(e) => setDeliveryNotes(e.target.value)}
+              placeholder="Delivery notes / vehicle / gate pass (optional)..."
+              className="mt-2 w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs"
+            />
+          </div>
+
+          {/* E. Notes & Ledger Verification */}
+          <div className="space-y-2.5 border-t border-slate-200 pt-3">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-navy-900">E. Notes &amp; Ledger Verification</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Issue Status</label>
+                <select value={issueStatus} onChange={(e) => setIssueStatus(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white">
+                  <option value="Clear">Clear (No Issues)</option>
+                  <option value="Pending Review">Pending Review</option>
+                  <option value="Issue Reported">Issue / Claim Reported</option>
+                  <option value="Resolved">Resolved</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Reconciliation Status</label>
+                <select value={reconcilStatus} onChange={(e) => setReconcilStatus(e.target.value as any)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white">
+                  <option value="Matched">Matched</option>
+                  <option value="Pending Verification">Pending Verification</option>
+                  <option value="Not Matched">Not Matched</option>
+                  <option value="Disputed">Disputed</option>
+                </select>
+              </div>
+            </div>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Invoice notes or remarks..."
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+            />
+            <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-800 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={ledgerMatched}
+                onChange={(e) => {
+                  setLedgerMatched(e.target.checked);
+                  if (e.target.checked) setReconcilStatus('Matched');
+                }}
+              />
+              <span>Invoice amount and details matched with {supplier.name}&apos;s ledger.</span>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold cursor-pointer">
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busy || !isMatchedSum}
+              className="px-5 py-2 rounded-lg bg-navy-900 hover:bg-navy-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+            >
+              {busy ? 'Saving...' : initial ? 'Update Invoice' : 'Save Purchase Invoice'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function SupplierPaymentModal({
+  supplier,
+  initial,
+  currencySymbol = 'Rs.',
+  onClose,
+  onSaved,
+}: {
+  supplier: SupplierAccount;
+  initial?: SupplierPayment | null;
+  currencySymbol?: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [paymentDate, setPaymentDate] = useState(initial?.payment_date || new Date().toISOString().slice(0, 10));
+  const [amount, setAmount] = useState(initial ? String(initial.amount) : '');
+  const [method, setMethod] = useState<'Bank Transfer' | 'Cash'>(initial?.payment_method || 'Bank Transfer');
+  const [reference, setReference] = useState(initial?.reference_number || '');
+  const [notes, setNotes] = useState(initial?.notes || '');
+  const [ledgerDeducted, setLedgerDeducted] = useState(Boolean(initial?.ledger_deducted));
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr('');
+    try {
+      const payload = {
+        payment_date: paymentDate,
+        amount: Number(amount),
+        payment_method: method,
+        reference_number: reference,
+        notes,
+        ledger_deducted: ledgerDeducted,
+      };
+      if (initial) {
+        await apiFetch(`/api/suppliers/${supplier.id}/payments/${initial.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+      } else {
+        await apiFetch(`/api/suppliers/${supplier.id}/payments`, { method: 'POST', body: JSON.stringify(payload) });
+      }
+      onSaved();
+    } catch (e: any) {
+      setErr(e.message || 'Failed to save payment');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl w-full max-w-md shadow-xl overflow-hidden">
+        <div className="px-5 py-4 bg-navy-900 text-white flex justify-between items-center">
+          <h3 className="font-semibold text-sm">{initial ? 'Edit Payment Record' : `Record Payment to ${supplier.name}`}</h3>
+          <button type="button" onClick={onClose} className="text-slate-300 hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5 text-sm">
+          {err && <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg text-xs">{err}</div>}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Payment Date *</label>
+              <input type="date" required value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Amount ({currencySymbol}) *</label>
+              <input type="number" required min="1" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Payment Method *</label>
+              <select value={method} onChange={(e) => setMethod(e.target.value as any)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
+                <option value="Bank Transfer">Bank Transfer</option>
+                <option value="Cash">Cash</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Transaction / Ref # (Optional)</label>
+              <input type="text" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="HBL-99210..." className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Payment Notes</label>
+            <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs" />
+          </div>
+          <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2.5 cursor-pointer">
+            <input type="checkbox" checked={ledgerDeducted} onChange={(e) => setLedgerDeducted(e.target.checked)} />
+            <span>Payment amount has been deducted from {supplier.name}&apos;s ledger.</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold cursor-pointer">Cancel</button>
+            <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">
+              {busy ? 'Saving...' : 'Save Payment'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function SupplierIncentiveModal({
+  supplier,
+  invoices,
+  initial,
+  currencySymbol = 'Rs.',
+  onClose,
+  onSaved,
+}: {
+  supplier: SupplierAccount;
+  invoices: SupplierInvoice[];
+  initial?: SupplierIncentive | null;
+  currencySymbol?: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [incentiveDate, setIncentiveDate] = useState(initial?.incentive_date || new Date().toISOString().slice(0, 10));
+  const [periodType, setPeriodType] = useState<'Month' | 'Quarter' | 'Year'>(initial?.period_type || 'Month');
+  const [periodLabel, setPeriodLabel] = useState(initial?.period_label || '');
+  const [periodStart, setPeriodStart] = useState(initial?.period_start || '');
+  const [periodEnd, setPeriodEnd] = useState(initial?.period_end || '');
+  const [linkedInvoiceId, setLinkedInvoiceId] = useState(initial?.linked_invoice_id ? String(initial.linked_invoice_id) : '');
+  const [eligibleSales, setEligibleSales] = useState(initial ? String(initial.eligible_sales_snapshot) : '0');
+  const [amount, setAmount] = useState(initial ? String(initial.amount) : '');
+  const [reference, setReference] = useState(initial?.reference_number || '');
+  const [status, setStatus] = useState<'Received' | 'Pending' | 'Adjusted in Account'>(initial?.status || 'Received');
+  const [notes, setNotes] = useState(initial?.notes || '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (!periodStart && !periodEnd) return;
+    apiFetch<{ eligible_upvc_pprc_sales: number }>(
+      `/api/suppliers/${supplier.id}/incentives/eligible-preview?period_start=${periodStart}&period_end=${periodEnd}`
+    )
+      .then((r) => setEligibleSales(String(r.eligible_upvc_pprc_sales || 0)))
+      .catch(() => {});
+  }, [periodStart, periodEnd, supplier.id]);
+
+  useEffect(() => {
+    if (!linkedInvoiceId) return;
+    const inv = invoices.find((i) => String(i.id) === linkedInvoiceId);
+    if (inv) setEligibleSales(String(inv.upvc_pprc_amount || 0));
+  }, [linkedInvoiceId, invoices]);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr('');
+    try {
+      const payload = {
+        incentive_date: incentiveDate,
+        period_type: periodType,
+        period_label: periodLabel || periodType,
+        period_start: periodStart,
+        period_end: periodEnd,
+        linked_invoice_id: linkedInvoiceId ? Number(linkedInvoiceId) : null,
+        eligible_sales_snapshot: Number(eligibleSales || 0),
+        amount: Number(amount),
+        reference_number: reference,
+        status,
+        notes,
+      };
+      if (initial) {
+        await apiFetch(`/api/suppliers/${supplier.id}/incentives/${initial.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+      } else {
+        await apiFetch(`/api/suppliers/${supplier.id}/incentives`, { method: 'POST', body: JSON.stringify(payload) });
+      }
+      onSaved();
+    } catch (e: any) {
+      setErr(e.message || 'Failed to save incentive');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl w-full max-w-lg shadow-xl overflow-hidden">
+        <div className="px-5 py-4 bg-navy-900 text-white flex justify-between items-center">
+          <h3 className="font-semibold text-sm">{initial ? 'Edit Incentive Record' : `Record ${supplier.name} Incentive (uPVC & PPRC)`}</h3>
+          <button type="button" onClick={onClose} className="text-slate-300 hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5 text-sm">
+          {err && <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg text-xs">{err}</div>}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Incentive Date *</label>
+              <input type="date" required value={incentiveDate} onChange={(e) => setIncentiveDate(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Incentive Amount ({currencySymbol}) *</label>
+              <input type="number" required min="1" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Incentive Period</label>
+              <select value={periodType} onChange={(e) => setPeriodType(e.target.value as any)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
+                <option value="Month">Monthly</option>
+                <option value="Quarter">Quarterly</option>
+                <option value="Year">Annual</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Period Name *</label>
+              <input type="text" required value={periodLabel} onChange={(e) => setPeriodLabel(e.target.value)} placeholder="e.g., Q4 2026 / Dec 2026" className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Period Sales From (Optional)</label>
+              <input type="date" value={periodStart} onChange={(e) => setPeriodStart(e.target.value)} className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Period Sales To (Optional)</label>
+              <input type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Link Specific Invoice (Optional)</label>
+              <select value={linkedInvoiceId} onChange={(e) => setLinkedInvoiceId(e.target.value)} className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white">
+                <option value="">-- Match by Period Dates --</option>
+                {invoices.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.invoice_number} ({i.invoice_date})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Eligible uPVC/PPRC Sales</label>
+              <input type="number" min="0" step="0.01" value={eligibleSales} onChange={(e) => setEligibleSales(e.target.value)} className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Status *</label>
+              <select value={status} onChange={(e) => setStatus(e.target.value as any)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
+                <option value="Received">Received</option>
+                <option value="Pending">Pending</option>
+                <option value="Adjusted in Account">Adjusted in Account</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Reference #</label>
+              <input type="text" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Credit note / transfer ref" className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+            </div>
+          </div>
+          <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Incentive notes..." className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs" />
+          <div className="text-[11px] bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 text-blue-900">
+            Choosing <strong>Adjusted in Account</strong> automatically posts a separate Credit adjustment in the Supplier Ledger.
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold cursor-pointer">Cancel</button>
+            <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-navy-900 text-white text-xs font-semibold cursor-pointer">
+              {busy ? 'Saving...' : 'Save Incentive'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function SupplierAdjustmentModal({
+  supplier,
+  currencySymbol = 'Rs.',
+  onClose,
+  onSaved,
+}: {
+  supplier: SupplierAccount;
+  currencySymbol?: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [type, setType] = useState<'Credit' | 'Debit'>('Credit');
+  const [amount, setAmount] = useState('');
+  const [reference, setReference] = useState('');
+  const [description, setDescription] = useState('');
+  const [notes, setNotes] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr('');
+    try {
+      await apiFetch(`/api/suppliers/${supplier.id}/adjustments`, {
+        method: 'POST',
+        body: JSON.stringify({ adjustment_date: date, adjustment_type: type, amount: Number(amount), reference_number: reference, description, notes }),
+      });
+      onSaved();
+    } catch (e: any) {
+      setErr(e.message || 'Failed to save adjustment');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl w-full max-w-md shadow-xl overflow-hidden">
+        <div className="px-5 py-4 bg-navy-900 text-white flex justify-between items-center">
+          <h3 className="font-semibold text-sm">Record {supplier.name} Account Adjustment</h3>
+          <button type="button" onClick={onClose} className="text-slate-300 hover:text-white cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5 text-sm">
+          {err && <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg text-xs">{err}</div>}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Date *</label>
+              <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Direction *</label>
+              <select value={type} onChange={(e) => setType(e.target.value as any)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
+                <option value="Credit">Credit (Reduces Payable Balance)</option>
+                <option value="Debit">Debit (Increases Payable Balance)</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Amount ({currencySymbol}) *</label>
+              <input type="number" required min="1" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Reference #</label>
+              <input type="text" value={reference} onChange={(e) => setReference(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Description *</label>
+            <input type="text" required value={description} onChange={(e) => setDescription(e.target.value)} placeholder="e.g., Broken goods claim credit note" className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+          </div>
+          <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes (optional)" className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs" />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold cursor-pointer">Cancel</button>
+            <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-navy-900 text-white text-xs font-semibold cursor-pointer">
+              {busy ? 'Saving...' : 'Post Adjustment'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
