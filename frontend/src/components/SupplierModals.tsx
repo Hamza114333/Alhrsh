@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../api';
+import { PipeElbowIcon, WaterTankIcon } from './SupplierIcons';
 import {
   SupplierAccount,
   SupplierIncentive,
@@ -245,16 +246,33 @@ export function SupplierOpeningBalanceModal({
 export function SupplierInvoiceModal({
   supplier,
   initial,
+  defaultMode = 'items',
   currencySymbol = 'Rs.',
   onClose,
   onSaved,
 }: {
   supplier: SupplierAccount;
   initial?: SupplierInvoice | null;
+  defaultMode?: 'items' | 'water_tanks';
   currencySymbol?: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const isInitialTanksOnly = Boolean(
+    initial &&
+      Number(initial.water_tanks_amount || 0) > 0 &&
+      Number(initial.upvc_pprc_amount || 0) === 0 &&
+      Number(initial.other_items_amount || 0) === 0
+  );
+  const isLegacyMixed = Boolean(
+    initial &&
+      Number(initial.water_tanks_amount || 0) > 0 &&
+      (Number(initial.upvc_pprc_amount || 0) > 0 || Number(initial.other_items_amount || 0) > 0)
+  );
+  const [invoiceMode, setInvoiceMode] = useState<'items' | 'water_tanks'>(
+    initial ? (isInitialTanksOnly ? 'water_tanks' : 'items') : defaultMode
+  );
+
   const [invoiceDate, setInvoiceDate] = useState(initial?.invoice_date || new Date().toISOString().slice(0, 10));
   const [invoiceNumber, setInvoiceNumber] = useState(initial?.invoice_number || '');
   const [grossAmount, setGrossAmount] = useState(initial ? String(initial.gross_amount) : '');
@@ -287,16 +305,42 @@ export function SupplierInvoiceModal({
   const [err, setErr] = useState('');
 
   const gross = Number(grossAmount || 0);
-  const nUpvc = Number(upvcAmt || 0);
-  const nTanks = Number(tanksAmt || 0);
-  const nOther = Number(otherAmt || 0);
+  const nUpvc = invoiceMode === 'water_tanks' ? 0 : Number(upvcAmt || 0);
+  const nTanks = invoiceMode === 'water_tanks' ? gross : isLegacyMixed ? Number(tanksAmt || 0) : 0;
+  const nOther = invoiceMode === 'water_tanks' ? 0 : Number(otherAmt || 0);
   const catSum = Math.round((nUpvc + nTanks + nOther) * 100) / 100;
   const diff = Math.round((gross - catSum) * 100) / 100;
-  const isMatchedSum = gross > 0 && Math.abs(diff) <= 1;
+  const isMatchedSum = gross > 0 && (invoiceMode === 'water_tanks' || Math.abs(diff) <= 1);
 
-  const totalDiscAmt = Math.round((Number(upvcDiscAmt || 0) + Number(tanksDiscAmt || 0) + Number(otherDiscAmt || 0)) * 100) / 100;
+  const effUpvcDiscAmt = invoiceMode === 'water_tanks' ? 0 : Number(upvcDiscAmt || 0);
+  const effTanksDiscAmt = invoiceMode === 'water_tanks' ? Number(tanksDiscAmt || 0) : isLegacyMixed ? Number(tanksDiscAmt || 0) : 0;
+  const effOtherDiscAmt = invoiceMode === 'water_tanks' ? 0 : Number(otherDiscAmt || 0);
+
+  const totalDiscAmt = Math.round((effUpvcDiscAmt + effTanksDiscAmt + effOtherDiscAmt) * 100) / 100;
   const fixedDiscPct = gross > 0 ? Math.round((totalDiscAmt / gross) * 10000) / 100 : 0;
   const netAmt = Math.max(0, Math.round((gross - totalDiscAmt) * 100) / 100);
+
+  function switchInvoiceMode(nextMode: 'items' | 'water_tanks') {
+    setInvoiceMode(nextMode);
+    if (nextMode === 'water_tanks' && gross > 0) {
+      const p = Number(tanksDiscPct || 0);
+      setTanksAmt(String(gross));
+      setTanksDiscAmt(String(Math.round(((gross * p) / 100) * 100) / 100));
+    } else if (nextMode === 'items' && !isLegacyMixed) {
+      setTanksAmt('0');
+      setTanksDiscAmt('0');
+    }
+  }
+
+  function handleGrossChange(rawVal: string) {
+    setGrossAmount(rawVal);
+    if (invoiceMode === 'water_tanks') {
+      const g = Number(rawVal || 0);
+      const p = Number(tanksDiscPct || 0);
+      setTanksAmt(rawVal);
+      setTanksDiscAmt(String(Math.round(((g * p) / 100) * 100) / 100));
+    }
+  }
 
   function updateCategoryAmount(cat: 'upvc' | 'tanks' | 'other', rawVal: string) {
     const num = Number(rawVal || 0);
@@ -321,8 +365,9 @@ export function SupplierInvoiceModal({
       setUpvcDiscPct(rawPct);
       setUpvcDiscAmt(String(Math.round(((nUpvc * p) / 100) * 100) / 100));
     } else if (cat === 'tanks') {
+      const tankBase = invoiceMode === 'water_tanks' ? gross : nTanks;
       setTanksDiscPct(rawPct);
-      setTanksDiscAmt(String(Math.round(((nTanks * p) / 100) * 100) / 100));
+      setTanksDiscAmt(String(Math.round(((tankBase * p) / 100) * 100) / 100));
     } else {
       setOtherDiscPct(rawPct);
       setOtherDiscAmt(String(Math.round(((nOther * p) / 100) * 100) / 100));
@@ -335,8 +380,9 @@ export function SupplierInvoiceModal({
       setUpvcDiscAmt(rawAmt);
       setUpvcDiscPct(nUpvc > 0 ? String(Math.round((d / nUpvc) * 10000) / 100) : '0');
     } else if (cat === 'tanks') {
+      const tankBase = invoiceMode === 'water_tanks' ? gross : nTanks;
       setTanksDiscAmt(rawAmt);
-      setTanksDiscPct(nTanks > 0 ? String(Math.round((d / nTanks) * 10000) / 100) : '0');
+      setTanksDiscPct(tankBase > 0 ? String(Math.round((d / tankBase) * 10000) / 100) : '0');
     } else {
       setOtherDiscAmt(rawAmt);
       setOtherDiscPct(nOther > 0 ? String(Math.round((d / nOther) * 10000) / 100) : '0');
@@ -359,15 +405,15 @@ export function SupplierInvoiceModal({
         fixed_discount_pct: fixedDiscPct,
         fixed_discount_amount: totalDiscAmt,
         upvc_pprc_amount: nUpvc,
-        upvc_pprc_discount_pct: Number(upvcDiscPct || 0),
-        upvc_pprc_discount_amount: Number(upvcDiscAmt || 0),
+        upvc_pprc_discount_pct: invoiceMode === 'water_tanks' ? 0 : Number(upvcDiscPct || 0),
+        upvc_pprc_discount_amount: effUpvcDiscAmt,
         water_tanks_amount: nTanks,
-        water_tanks_discount_pct: Number(tanksDiscPct || 0),
-        water_tanks_discount_amount: Number(tanksDiscAmt || 0),
+        water_tanks_discount_pct: invoiceMode === 'water_tanks' || isLegacyMixed ? Number(tanksDiscPct || 0) : 0,
+        water_tanks_discount_amount: effTanksDiscAmt,
         other_items_amount: nOther,
-        other_items_discount_pct: Number(otherDiscPct || 0),
-        other_items_discount_amount: Number(otherDiscAmt || 0),
-        other_items_subtype: otherSubtype,
+        other_items_discount_pct: invoiceMode === 'water_tanks' ? 0 : Number(otherDiscPct || 0),
+        other_items_discount_amount: effOtherDiscAmt,
+        other_items_subtype: invoiceMode === 'water_tanks' ? '' : otherSubtype,
         delivery_method: deliveryMethod,
         delivery_date: deliveryDate,
         delivery_charges: Number(deliveryCharges || 0),
@@ -395,8 +441,18 @@ export function SupplierInvoiceModal({
       <div className="bg-white rounded-2xl w-full max-w-3xl shadow-2xl overflow-hidden my-6">
         <div className="px-6 py-4 bg-navy-900 text-white flex justify-between items-center">
           <div>
-            <h3 className="font-bold text-base">{initial ? `Edit Invoice #${initial.invoice_number}` : `Add New ${supplier.name} Purchase Invoice`}</h3>
-            <p className="text-xs text-blue-200">Divide gross amount across categories so only eligible uPVC &amp; PPRC sales count toward incentives</p>
+            <h3 className="font-bold text-base">
+              {initial
+                ? `Edit ${invoiceMode === 'water_tanks' ? 'Water Tanks' : ''} Invoice #${initial.invoice_number}`
+                : invoiceMode === 'water_tanks'
+                  ? `Add ${supplier.name} Water Tanks Invoice`
+                  : `Add ${supplier.name} Purchase Invoice`}
+            </h3>
+            <p className="text-xs text-blue-200">
+              {invoiceMode === 'water_tanks'
+                ? 'Separate Water Tanks invoice (tracked outside incentive-eligible uPVC & PPRC sales)'
+                : 'uPVC, PPRC & Other Items combined invoice (split amounts for incentive eligibility)'}
+            </p>
           </div>
           <button type="button" onClick={onClose} className="text-slate-300 hover:text-white cursor-pointer">
             <X className="w-5 h-5" />
@@ -405,6 +461,34 @@ export function SupplierInvoiceModal({
 
         <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[82vh] overflow-y-auto text-sm">
           {err && <div className="bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-lg text-xs">{err}</div>}
+
+          {/* Top Invoice Type Switcher */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200">
+            <button
+              type="button"
+              onClick={() => switchInvoiceMode('items')}
+              className={`flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-bold cursor-pointer transition ${
+                invoiceMode === 'items'
+                  ? 'bg-[#0b1f3a] text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
+              }`}
+            >
+              <PipeElbowIcon className="w-4 h-4" />
+              uPVC, PPRC &amp; Other Items Invoice
+            </button>
+            <button
+              type="button"
+              onClick={() => switchInvoiceMode('water_tanks')}
+              className={`flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-bold cursor-pointer transition ${
+                invoiceMode === 'water_tanks'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-white/70 hover:text-sky-900'
+              }`}
+            >
+              <WaterTankIcon className="w-4 h-4" />
+              Water Tanks Invoice (Separate)
+            </button>
+          </div>
 
           {/* A. Invoice Information */}
           <div>
@@ -421,7 +505,7 @@ export function SupplierInvoiceModal({
                   required
                   value={invoiceNumber}
                   onChange={(e) => setInvoiceNumber(e.target.value)}
-                  placeholder="e.g., DF-2026-001"
+                  placeholder={invoiceMode === 'water_tanks' ? 'e.g., WT-2026-001' : 'e.g., DF-2026-001'}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono"
                 />
               </div>
@@ -433,7 +517,7 @@ export function SupplierInvoiceModal({
                   min="1"
                   step="0.01"
                   value={grossAmount}
-                  onChange={(e) => setGrossAmount(e.target.value)}
+                  onChange={(e) => handleGrossChange(e.target.value)}
                   placeholder="Gross invoice total"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold"
                 />
@@ -441,121 +525,176 @@ export function SupplierInvoiceModal({
             </div>
           </div>
 
-          {/* B & C. Category Breakdown + Category-wise Discounts */}
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-navy-900">B &amp; C. Product Category Breakdown &amp; Category Discounts</h4>
-                <p className="text-[11px] text-slate-500">Zero discount (0%) is allowed per category. Sum must match Invoice Total Amount.</p>
-              </div>
-              {gross > 0 && (
-                <button
-                  type="button"
-                  onClick={() => updateCategoryAmount('upvc', String(gross))}
-                  className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
-                >
-                  Put 100% in uPVC &amp; PPRC
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {/* uPVC & PPRC */}
-              <div className="bg-white border border-emerald-200 rounded-lg p-3 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-emerald-900">1. uPVC &amp; PPRC Items</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">Incentive Eligible</span>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-600 mb-0.5">Category Amount</label>
-                  <input type="number" min="0" step="0.01" value={upvcAmt} onChange={(e) => updateCategoryAmount('upvc', e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold" />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
+          {invoiceMode === 'water_tanks' ? (
+            /* Separate Water Tanks Invoice Pricing */
+            <div className="bg-sky-50/70 border border-sky-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-7 h-7 rounded-lg bg-sky-600 text-white flex items-center justify-center">
+                    <WaterTankIcon className="w-4 h-4" />
+                  </span>
                   <div>
-                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount %</label>
-                    <input type="number" min="0" max="100" step="0.01" value={upvcDiscPct} onChange={(e) => updateCategoryPct('upvc', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount {currencySymbol}</label>
-                    <input type="number" min="0" step="0.01" value={upvcDiscAmt} onChange={(e) => updateCategoryDiscAmt('upvc', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-sky-950">Water Tanks Discount &amp; Net Amount</h4>
+                    <p className="text-[11px] text-sky-700">100% of this invoice is recorded under Water Tanks (Non-Eligible for uPVC/PPRC incentives).</p>
                   </div>
                 </div>
-              </div>
-
-              {/* Water Tanks */}
-              <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-900">2. Water Tanks</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">Non-Eligible</span>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-600 mb-0.5">Category Amount</label>
-                  <input type="number" min="0" step="0.01" value={tanksAmt} onChange={(e) => updateCategoryAmount('tanks', e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold" />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount %</label>
-                    <input type="number" min="0" max="100" step="0.01" value={tanksDiscPct} onChange={(e) => updateCategoryPct('tanks', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount {currencySymbol}</label>
-                    <input type="number" min="0" step="0.01" value={tanksDiscAmt} onChange={(e) => updateCategoryDiscAmt('tanks', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
-                  </div>
-                </div>
-              </div>
-
-              {/* Other Items */}
-              <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-900">3. Other Items</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">Non-Eligible</span>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-600 mb-0.5">Category Amount</label>
-                  <input type="number" min="0" step="0.01" value={otherAmt} onChange={(e) => updateCategoryAmount('other', e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold" />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount %</label>
-                    <input type="number" min="0" max="100" step="0.01" value={otherDiscPct} onChange={(e) => updateCategoryPct('other', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-600 mb-0.5">Discount {currencySymbol}</label>
-                    <input type="number" min="0" step="0.01" value={otherDiscAmt} onChange={(e) => updateCategoryDiscAmt('other', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
-                  </div>
-                </div>
-                <input
-                  type="text"
-                  value={otherSubtype}
-                  onChange={(e) => setOtherSubtype(e.target.value)}
-                  placeholder="Flush Tanks, Manhole Covers, Garden Pipe..."
-                  className="w-full px-2 py-1 border border-slate-200 rounded text-[11px]"
-                />
-              </div>
-            </div>
-
-            {/* Match Summary Bar */}
-            <div
-              className={`rounded-lg px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 border ${
-                isMatchedSum ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'
-              }`}
-            >
-              <div className="flex items-center gap-1.5 font-semibold">
-                {isMatchedSum ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <AlertCircle className="w-4 h-4 text-amber-600" />}
-                {isMatchedSum
-                  ? `Categories match Invoice Total (${formatCurrency(gross, currencySymbol)})`
-                  : `Category Total: ${formatCurrency(catSum, currencySymbol)} vs Invoice Total: ${formatCurrency(gross, currencySymbol)} (Diff: ${formatCurrency(diff, currencySymbol)})`}
-              </div>
-              <div className="flex items-center gap-4">
-                <span>
-                  Fixed Discount: <strong>{fixedDiscPct}%</strong> ({formatCurrency(totalDiscAmt, currencySymbol)})
-                </span>
-                <span>
-                  Net Invoice: <strong className="text-navy-900">{formatCurrency(netAmt, currencySymbol)}</strong>
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold border border-sky-200">
+                  Water Tanks Only
                 </span>
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Water Tanks Discount %</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.01"
+                    value={tanksDiscPct}
+                    onChange={(e) => updateCategoryPct('tanks', e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Discount Amount ({currencySymbol})</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={tanksDiscAmt}
+                    onChange={(e) => updateCategoryDiscAmt('tanks', e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-semibold"
+                  />
+                </div>
+                <div className="bg-white border border-sky-200 rounded-lg px-3 py-2 flex flex-col justify-center">
+                  <span className="text-[11px] text-slate-500">Net Water Tanks Invoice</span>
+                  <strong className="text-sm text-[#0b1f3a]">{formatCurrency(netAmt, currencySymbol)}</strong>
+                </div>
+              </div>
             </div>
-          </div>
+          ) : (
+            /* B & C. uPVC/PPRC + Other Items Breakdown */
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-navy-900">B &amp; C. Product Category Breakdown &amp; Category Discounts</h4>
+                  <p className="text-[11px] text-slate-500">Zero discount (0%) is allowed per category. Sum must match Invoice Total Amount.</p>
+                </div>
+                {gross > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateCategoryAmount('upvc', String(gross));
+                      updateCategoryAmount('other', '0');
+                    }}
+                    className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                  >
+                    Put 100% in uPVC &amp; PPRC
+                  </button>
+                )}
+              </div>
+
+              <div className={`grid grid-cols-1 ${isLegacyMixed ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-3`}>
+                {/* uPVC & PPRC */}
+                <div className="bg-white border border-emerald-200 rounded-lg p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-emerald-900">1. uPVC &amp; PPRC Items</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">Incentive Eligible</span>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Category Amount</label>
+                    <input type="number" min="0" step="0.01" value={upvcAmt} onChange={(e) => updateCategoryAmount('upvc', e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] text-slate-600 mb-0.5">Discount %</label>
+                      <input type="number" min="0" max="100" step="0.01" value={upvcDiscPct} onChange={(e) => updateCategoryPct('upvc', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 mb-0.5">Discount {currencySymbol}</label>
+                      <input type="number" min="0" step="0.01" value={upvcDiscAmt} onChange={(e) => updateCategoryDiscAmt('upvc', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Legacy Water Tanks slot shown only if editing an older mixed invoice */}
+                {isLegacyMixed && (
+                  <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-900">Water Tanks</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">Non-Eligible</span>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 mb-0.5">Category Amount</label>
+                      <input type="number" min="0" step="0.01" value={tanksAmt} onChange={(e) => updateCategoryAmount('tanks', e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] text-slate-600 mb-0.5">Discount %</label>
+                        <input type="number" min="0" max="100" step="0.01" value={tanksDiscPct} onChange={(e) => updateCategoryPct('tanks', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-600 mb-0.5">Discount {currencySymbol}</label>
+                        <input type="number" min="0" step="0.01" value={tanksDiscAmt} onChange={(e) => updateCategoryDiscAmt('tanks', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Other Items */}
+                <div className="bg-white border border-violet-200 rounded-lg p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-violet-950">2. Other Items</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 font-semibold">Non-Eligible</span>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">Category Amount</label>
+                    <input type="number" min="0" step="0.01" value={otherAmt} onChange={(e) => updateCategoryAmount('other', e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] text-slate-600 mb-0.5">Discount %</label>
+                      <input type="number" min="0" max="100" step="0.01" value={otherDiscPct} onChange={(e) => updateCategoryPct('other', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 mb-0.5">Discount {currencySymbol}</label>
+                      <input type="number" min="0" step="0.01" value={otherDiscAmt} onChange={(e) => updateCategoryDiscAmt('other', e.target.value)} className="w-full px-2 py-1 border border-slate-300 rounded text-xs" />
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={otherSubtype}
+                    onChange={(e) => setOtherSubtype(e.target.value)}
+                    placeholder="Flush Tanks, Manhole Covers, Garden Pipe..."
+                    className="w-full px-2 py-1 border border-slate-200 rounded text-[11px]"
+                  />
+                </div>
+              </div>
+
+              {/* Match Summary Bar */}
+              <div
+                className={`rounded-lg px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 border ${
+                  isMatchedSum ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 font-semibold">
+                  {isMatchedSum ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <AlertCircle className="w-4 h-4 text-amber-600" />}
+                  {isMatchedSum
+                    ? `Categories match Invoice Total (${formatCurrency(gross, currencySymbol)})`
+                    : `Category Total: ${formatCurrency(catSum, currencySymbol)} vs Invoice Total: ${formatCurrency(gross, currencySymbol)} (Diff: ${formatCurrency(diff, currencySymbol)})`}
+                </div>
+                <div className="flex items-center gap-4">
+                  <span>
+                    Fixed Discount: <strong>{fixedDiscPct}%</strong> ({formatCurrency(totalDiscAmt, currencySymbol)})
+                  </span>
+                  <span>
+                    Net Invoice: <strong className="text-navy-900">{formatCurrency(netAmt, currencySymbol)}</strong>
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* D. Delivery Information */}
           <div>

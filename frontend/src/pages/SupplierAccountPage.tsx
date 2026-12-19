@@ -111,7 +111,7 @@ export default function SupplierAccountPage({ company }: Props) {
 
   // Modals
   const [supplierModal, setSupplierModal] = useState<{ open: boolean; edit?: SupplierAccount | null }>({ open: false });
-  const [invoiceModal, setInvoiceModal] = useState<{ open: boolean; edit?: SupplierInvoice | null }>({ open: false });
+  const [invoiceModal, setInvoiceModal] = useState<{ open: boolean; edit?: SupplierInvoice | null; mode?: 'items' | 'water_tanks' }>({ open: false });
   const [paymentModal, setPaymentModal] = useState<{ open: boolean; edit?: SupplierPayment | null }>({ open: false });
   const [incentiveModal, setIncentiveModal] = useState<{ open: boolean; edit?: SupplierIncentive | null }>({ open: false });
   const [adjustmentModalOpen, setAdjustmentModalOpen] = useState(false);
@@ -346,10 +346,18 @@ export default function SupplierAccountPage({ company }: Props) {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setInvoiceModal({ open: true })}
+                onClick={() => setInvoiceModal({ open: true, mode: 'items' })}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> Add Invoice
+              </button>
+              <button
+                type="button"
+                onClick={() => setInvoiceModal({ open: true, mode: 'water_tanks' })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+                title="Add separate Water Tanks invoice"
+              >
+                <WaterTankIcon className="w-3.5 h-3.5" /> + Water Tank Invoice
               </button>
               <button
                 type="button"
@@ -1406,6 +1414,7 @@ export default function SupplierAccountPage({ company }: Props) {
         <SupplierInvoiceModal
           supplier={activeSupplier}
           initial={invoiceModal.edit}
+          defaultMode={invoiceModal.mode || 'items'}
           currencySymbol={sym}
           onClose={() => setInvoiceModal({ open: false })}
           onSaved={async () => {
