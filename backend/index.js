@@ -4,7 +4,7 @@ import cors from 'cors';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { getEnvMongoUri } from './env.js';
+import { getEnvMongoUri, getMongoEnvStatus } from './env.js';
 import { ensureDbReady, isMongoConfigured } from './db.js';
 import authRoutes from './routes/authRoutes.js';
 import catalogRoutes from './routes/catalogRoutes.js';
@@ -82,6 +82,7 @@ app.get('/api/health', (_req, res) => {
       ok: true,
       system: 'ALHRSH Billing & Quotation System',
       storage: (isMongoConfigured() || getEnvMongoUri()) ? 'mongodb' : 'unconfigured',
+      mongo_env_status: getMongoEnvStatus(),
       time: new Date().toISOString(),
     });
   } catch (err) {
