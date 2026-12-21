@@ -1,11 +1,11 @@
-import { getDb, logAudit, seedSupplierAccountsIfEmpty } from '../db.js';
+import { col, deleteDocs, insertDoc, logAudit, nowSqlDate, seedSupplierAccountsIfEmpty, todayDate, updateDoc } from '../db.js';
 import { getXlsx } from '../excelHelper.js';
 import { roundMoney } from '../pricingHelper.js';
 
 export function resolveDateBounds(preset = 'all_time', customFrom = '', customTo = '') {
   const now = new Date();
   const y = now.getFullYear();
-  const m = now.getMonth(); // 0-indexed
+  const m = now.getMonth();
   const pad = (n) => String(n).padStart(2, '0');
   const fmt = (dt) => `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
 
@@ -41,20 +41,17 @@ export function resolveDateBounds(preset = 'all_time', customFrom = '', customTo
   }
 }
 
-function getSupplierOr404(db, supplierId, res) {
-  const supplier = db
-    .prepare(
-      `SELECT sa.*, b.name AS linked_brand_name
-       FROM supplier_accounts sa
-       LEFT JOIN brands b ON b.id = sa.brand_id
-       WHERE sa.id = ?`
-    )
-    .get(supplierId);
-  if (!supplier) {
+async function getSupplierOr404(supplierId, res) {
+  const id = Number(supplierId);
+  const raw = await col('supplier_accounts').findOne({ id }, { projection: { _id: 0 } });
+  if (!raw) {
     res.status(404).json({ error: 'Supplier account not found' });
     return null;
   }
-  return supplier;
+  const brand = raw.brand_id
+    ? await col('brands').findOne({ id: raw.brand_id }, { projection: { _id: 0, name: 1 } })
+    : null;
+  return { ...raw, linked_brand_name: brand?.name || null };
 }
 
 function inRange(dateStr, dateFrom, dateTo) {
@@ -69,7 +66,6 @@ function computeUpvcDiscountForInvoice(inv) {
   if (upvcAmt <= 0) return 0;
   const explicit = Number(inv.upvc_pprc_discount_amount || 0);
   if (explicit > 0) return explicit;
-  // If user only set overall fixed discount and category discounts are all 0 while invoice is 100% uPVC/PPRC:
   const sumCatDisc =
     Number(inv.upvc_pprc_discount_amount || 0) +
     Number(inv.water_tanks_discount_amount || 0) +
@@ -85,27 +81,20 @@ function computeUpvcDiscountForInvoice(inv) {
   return 0;
 }
 
-function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } = {}) {
-  const allInvoices = db
-    .prepare('SELECT * FROM supplier_invoices WHERE supplier_id = ? ORDER BY invoice_date ASC, id ASC')
-    .all(supplier.id);
-  const allPayments = db
-    .prepare('SELECT * FROM supplier_payments WHERE supplier_id = ? ORDER BY payment_date ASC, id ASC')
-    .all(supplier.id);
-  const allIncentives = db
-    .prepare(
-      `SELECT si.*, inv.invoice_number AS linked_invoice_number
-       FROM supplier_incentives si
-       LEFT JOIN supplier_invoices inv ON inv.id = si.linked_invoice_id
-       WHERE si.supplier_id = ?
-       ORDER BY si.incentive_date ASC, si.id ASC`
-    )
-    .all(supplier.id);
-  const allAdjustments = db
-    .prepare('SELECT * FROM supplier_adjustments WHERE supplier_id = ? ORDER BY adjustment_date ASC, id ASC')
-    .all(supplier.id);
+async function computeSupplierFinancials(supplier, { dateFrom = '', dateTo = '' } = {}) {
+  const [allInvoices, allPayments, rawIncentives, allAdjustments] = await Promise.all([
+    col('supplier_invoices').find({ supplier_id: supplier.id }, { projection: { _id: 0 } }).sort({ invoice_date: 1, id: 1 }).toArray(),
+    col('supplier_payments').find({ supplier_id: supplier.id }, { projection: { _id: 0 } }).sort({ payment_date: 1, id: 1 }).toArray(),
+    col('supplier_incentives').find({ supplier_id: supplier.id }, { projection: { _id: 0 } }).sort({ incentive_date: 1, id: 1 }).toArray(),
+    col('supplier_adjustments').find({ supplier_id: supplier.id }, { projection: { _id: 0 } }).sort({ adjustment_date: 1, id: 1 }).toArray(),
+  ]);
 
-  // Filtered sets for selected period cards & calculator
+  const invNumMap = new Map(allInvoices.map((i) => [i.id, i.invoice_number]));
+  const allIncentives = rawIncentives.map((inc) => ({
+    ...inc,
+    linked_invoice_number: inc.linked_invoice_id ? invNumMap.get(inc.linked_invoice_id) || null : null,
+  }));
+
   const invoices = allInvoices.filter((i) => inRange(i.invoice_date, dateFrom, dateTo));
   const payments = allPayments.filter((p) => inRange(p.payment_date, dateFrom, dateTo));
   const incentives = allIncentives.filter((inc) => inRange(inc.incentive_date, dateFrom, dateTo));
@@ -134,7 +123,6 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
     incentives.filter((inc) => inc.status === 'Pending').reduce((s, inc) => s + Number(inc.amount || 0), 0)
   );
 
-  // Annual incentive total (for current year or selected bounds' year)
   const targetYear = String((dateTo || dateFrom || new Date().toISOString()).slice(0, 4));
   const annualConfirmedIncentives = roundMoney(
     allIncentives
@@ -157,7 +145,6 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
     adjustments.filter((a) => a.adjustment_type === 'Debit').reduce((s, a) => s + Number(a.amount || 0), 0)
   );
 
-  // All-time remaining payable balance (independent of short date slice, as supplier balance is cumulative)
   const allTimeNetInvoices = roundMoney(allInvoices.reduce((s, i) => s + Number(i.net_amount || 0), 0));
   const allTimeGrossInvoices = roundMoney(allInvoices.reduce((s, i) => s + Number(i.gross_amount || 0), 0));
   const allTimeFixedDiscount = roundMoney(allInvoices.reduce((s, i) => s + Number(i.fixed_discount_amount || 0), 0));
@@ -173,7 +160,6 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
     openingBal + allTimeNetInvoices + allTimeDebitAdj - allTimePayments - allTimeCreditAdj
   );
 
-  // Actual Discount Calculator strictly on Eligible uPVC/PPRC Sales
   const totalDiscountBenefitUpvc = roundMoney(upvcPprcFixedDiscount + confirmedIncentives);
   const fixedDiscountPctOnUpvc =
     totalUpvcPprcSales > 0 ? Math.round((upvcPprcFixedDiscount / totalUpvcPprcSales) * 10000) / 100 : 0;
@@ -183,7 +169,6 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
     totalUpvcPprcSales > 0 ? Math.round((totalDiscountBenefitUpvc / totalUpvcPprcSales) * 10000) / 100 : 0;
   const effectiveCombinedBenefit = roundMoney(totalFixedDiscount + confirmedIncentives);
 
-  // Chronological Supplier Ledger (Debit = Invoice Net / Debit Adj; Credit = Payment / Credit Adjustment)
   const rawEvents = [
     ...allInvoices.map((inv) => ({
       sortKey: `${inv.invoice_date}|1|${inv.id}`,
@@ -238,7 +223,6 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
     ledgerRows.push({ ...ev, balance: running });
   }
 
-  // Reconciliation rollup
   const invMatchedCount = allInvoices.filter((i) => Number(i.ledger_matched) === 1 || i.reconciliation_status === 'Matched').length;
   const invDisputedCount = allInvoices.filter((i) => i.reconciliation_status === 'Disputed' || i.reconciliation_status === 'Not Matched').length;
   const payMatchedCount = allPayments.filter((p) => Number(p.ledger_deducted) === 1 || p.reconciliation_status === 'Matched').length;
@@ -257,7 +241,6 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
     overallReconciliationStatus = 'Matched';
   }
 
-  // Monthly & Yearly time-series charts (respecting active date filter)
   const monthlyMap = new Map();
   const yearlyMap = new Map();
   const ensurePeriod = (map, key) => {
@@ -429,37 +412,47 @@ function computeSupplierFinancials(db, supplier, { dateFrom = '', dateTo = '' } 
   };
 }
 
+async function fetchSuppliersWithStats() {
+  const [accounts, brands, invoices, payments] = await Promise.all([
+    col('supplier_accounts').find({ is_active: 1 }, { projection: { _id: 0 } }).sort({ id: 1 }).toArray(),
+    col('brands').find({}, { projection: { _id: 0, id: 1, name: 1 } }).toArray(),
+    col('supplier_invoices').find({}, { projection: { _id: 0, supplier_id: 1, net_amount: 1 } }).toArray(),
+    col('supplier_payments').find({}, { projection: { _id: 0, supplier_id: 1, amount: 1 } }).toArray(),
+  ]);
+
+  const brandMap = new Map(brands.map((b) => [b.id, b.name]));
+  const invAgg = new Map();
+  for (const inv of invoices) {
+    const cur = invAgg.get(inv.supplier_id) || { count: 0, net: 0 };
+    cur.count += 1;
+    cur.net += Number(inv.net_amount || 0);
+    invAgg.set(inv.supplier_id, cur);
+  }
+  const payAgg = new Map();
+  for (const p of payments) {
+    payAgg.set(p.supplier_id, (payAgg.get(p.supplier_id) || 0) + Number(p.amount || 0));
+  }
+
+  return accounts.map((sa) => {
+    const st = invAgg.get(sa.id) || { count: 0, net: 0 };
+    return {
+      ...sa,
+      linked_brand_name: sa.brand_id ? brandMap.get(sa.brand_id) || null : null,
+      invoice_count: st.count,
+      total_net_invoices: roundMoney(st.net),
+      total_payments: roundMoney(payAgg.get(sa.id) || 0),
+    };
+  });
+}
+
 // ==================== SUPPLIER ACCOUNTS REGISTRY ====================
-export function listSuppliers(_req, res) {
+export async function listSuppliers(_req, res) {
   let responseStatus = 200;
   try {
-    const db = getDb();
-    let suppliers = db
-      .prepare(
-        `SELECT sa.*, b.name AS linked_brand_name,
-           (SELECT COUNT(*) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS invoice_count,
-           (SELECT COALESCE(SUM(si.net_amount), 0) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS total_net_invoices,
-           (SELECT COALESCE(SUM(sp.amount), 0) FROM supplier_payments sp WHERE sp.supplier_id = sa.id) AS total_payments
-         FROM supplier_accounts sa
-         LEFT JOIN brands b ON b.id = sa.brand_id
-         WHERE sa.is_active = 1
-         ORDER BY sa.id ASC`
-      )
-      .all();
+    let suppliers = await fetchSuppliersWithStats();
     if (suppliers.length === 0) {
-      seedSupplierAccountsIfEmpty();
-      suppliers = db
-        .prepare(
-          `SELECT sa.*, b.name AS linked_brand_name,
-             (SELECT COUNT(*) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS invoice_count,
-             (SELECT COALESCE(SUM(si.net_amount), 0) FROM supplier_invoices si WHERE si.supplier_id = sa.id) AS total_net_invoices,
-             (SELECT COALESCE(SUM(sp.amount), 0) FROM supplier_payments sp WHERE sp.supplier_id = sa.id) AS total_payments
-           FROM supplier_accounts sa
-           LEFT JOIN brands b ON b.id = sa.brand_id
-           WHERE sa.is_active = 1
-           ORDER BY sa.id ASC`
-        )
-        .all();
+      await seedSupplierAccountsIfEmpty();
+      suppliers = await fetchSuppliersWithStats();
     }
     responseStatus = 200;
     return res.status(responseStatus).json({ suppliers });
@@ -471,7 +464,7 @@ export function listSuppliers(_req, res) {
   }
 }
 
-export function createSupplier(req, res) {
+export async function createSupplier(req, res) {
   let responseStatus = 201;
   try {
     const {
@@ -492,36 +485,38 @@ export function createSupplier(req, res) {
       return res.status(responseStatus).json({ error: 'Supplier name and code are required' });
     }
 
-    const db = getDb();
-    const dup = db
-      .prepare('SELECT id FROM supplier_accounts WHERE LOWER(name) = LOWER(?) OR UPPER(code) = UPPER(?)')
-      .get(cleanName, cleanCode);
-    if (dup) {
+    const existingAll = await col('supplier_accounts').find({}, { projection: { _id: 0, id: 1, name: 1, code: 1 } }).toArray();
+    if (
+      existingAll.some(
+        (s) =>
+          String(s.name || '').toLowerCase() === cleanName.toLowerCase() ||
+          String(s.code || '').toUpperCase() === cleanCode.toUpperCase()
+      )
+    ) {
       responseStatus = 409;
       return res.status(responseStatus).json({ error: 'A supplier account with this name or code already exists' });
     }
 
-    const info = db
-      .prepare(
-        `INSERT INTO supplier_accounts (
-          brand_id, code, name, default_fixed_discount_pct,
-          eligible_categories_label, non_eligible_categories_label, opening_balance, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        brand_id ? Number(brand_id) : null,
-        cleanCode,
-        cleanName,
-        Number(default_fixed_discount_pct ?? 0),
-        String(eligible_categories_label || 'uPVC & PPRC Items').trim(),
-        String(non_eligible_categories_label || 'Water Tanks, Flush Tanks, Manhole Covers, Garden Pipes, Other Items').trim(),
-        roundMoney(Number(opening_balance || 0)),
-        String(notes || '').trim()
-      );
+    const now = nowSqlDate();
+    const { id: newId } = await insertDoc('supplier_accounts', {
+      brand_id: brand_id ? Number(brand_id) : null,
+      code: cleanCode,
+      name: cleanName,
+      default_fixed_discount_pct: Number(default_fixed_discount_pct ?? 0),
+      eligible_categories_label: String(eligible_categories_label || 'uPVC & PPRC Items').trim(),
+      non_eligible_categories_label: String(
+        non_eligible_categories_label || 'Water Tanks, Flush Tanks, Manhole Covers, Garden Pipes, Other Items'
+      ).trim(),
+      opening_balance: roundMoney(Number(opening_balance || 0)),
+      notes: String(notes || '').trim(),
+      is_active: 1,
+      created_at: now,
+      updated_at: now,
+    });
 
-    logAudit(req.user, 'CREATE_SUPPLIER_ACCOUNT', 'supplier_account', info.lastInsertRowid, `Created supplier account ${cleanName} (${cleanCode})`);
+    await logAudit(req.user, 'CREATE_SUPPLIER_ACCOUNT', 'supplier_account', newId, `Created supplier account ${cleanName} (${cleanCode})`);
     responseStatus = 201;
-    return res.status(responseStatus).json({ id: Number(info.lastInsertRowid) });
+    return res.status(responseStatus).json({ id: Number(newId) });
   } catch (err) {
     responseStatus = 500;
     return res.status(responseStatus).json({ error: err?.message || 'Failed to create supplier' });
@@ -530,33 +525,36 @@ export function createSupplier(req, res) {
   }
 }
 
-export function updateSupplier(req, res) {
+export async function updateSupplier(req, res) {
   let responseStatus = 200;
   try {
     const { id } = req.params;
-    const db = getDb();
-    const existing = getSupplierOr404(db, id, res);
+    const existing = await getSupplierOr404(id, res);
     if (!existing) {
       responseStatus = 404;
       return;
     }
 
     const { name, default_fixed_discount_pct, eligible_categories_label, non_eligible_categories_label, opening_balance, notes } = req.body || {};
-    db.prepare(
-      `UPDATE supplier_accounts
-       SET name = ?, default_fixed_discount_pct = ?, eligible_categories_label = ?,
-           non_eligible_categories_label = ?, opening_balance = ?, notes = ?, updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(
-      name !== undefined ? String(name).trim() : existing.name,
-      default_fixed_discount_pct !== undefined ? Number(default_fixed_discount_pct) : existing.default_fixed_discount_pct,
-      eligible_categories_label !== undefined ? String(eligible_categories_label).trim() : existing.eligible_categories_label,
-      non_eligible_categories_label !== undefined ? String(non_eligible_categories_label).trim() : existing.non_eligible_categories_label,
-      opening_balance !== undefined ? roundMoney(Number(opening_balance)) : existing.opening_balance,
-      notes !== undefined ? String(notes).trim() : existing.notes,
-      id
+    await updateDoc(
+      'supplier_accounts',
+      { id: Number(id) },
+      {
+        name: name !== undefined ? String(name).trim() : existing.name,
+        default_fixed_discount_pct:
+          default_fixed_discount_pct !== undefined ? Number(default_fixed_discount_pct) : existing.default_fixed_discount_pct,
+        eligible_categories_label:
+          eligible_categories_label !== undefined ? String(eligible_categories_label).trim() : existing.eligible_categories_label,
+        non_eligible_categories_label:
+          non_eligible_categories_label !== undefined
+            ? String(non_eligible_categories_label).trim()
+            : existing.non_eligible_categories_label,
+        opening_balance: opening_balance !== undefined ? roundMoney(Number(opening_balance)) : existing.opening_balance,
+        notes: notes !== undefined ? String(notes).trim() : existing.notes,
+        updated_at: nowSqlDate(),
+      }
     );
-    logAudit(req.user, 'UPDATE_SUPPLIER_ACCOUNT', 'supplier_account', id, `Updated supplier account ${existing.name}`);
+    await logAudit(req.user, 'UPDATE_SUPPLIER_ACCOUNT', 'supplier_account', id, `Updated supplier account ${existing.name}`);
     responseStatus = 200;
     return res.status(responseStatus).json({ ok: true });
   } catch (err) {
@@ -568,12 +566,11 @@ export function updateSupplier(req, res) {
 }
 
 // ==================== DASHBOARD OVERVIEW ====================
-export function getSupplierDashboard(req, res) {
+export async function getSupplierDashboard(req, res) {
   let responseStatus = 200;
   try {
     const { id } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
@@ -581,7 +578,7 @@ export function getSupplierDashboard(req, res) {
 
     const { preset = 'all_time', date_from = '', date_to = '' } = req.query;
     const bounds = resolveDateBounds(String(preset), String(date_from), String(date_to));
-    const summary = computeSupplierFinancials(db, supplier, bounds);
+    const summary = await computeSupplierFinancials(supplier, bounds);
 
     responseStatus = 200;
     return res.status(responseStatus).json({
@@ -666,7 +663,7 @@ function normalizeInvoicePayload(body) {
 
   return {
     data: {
-      invoice_date: String(body.invoice_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+      invoice_date: String(body.invoice_date || todayDate()).slice(0, 10),
       invoice_number: String(body.invoice_number || '').trim(),
       gross_amount: gross,
       fixed_discount_pct: Math.max(0, Math.round(fixedDiscPct * 100) / 100),
@@ -697,46 +694,37 @@ function normalizeInvoicePayload(body) {
   };
 }
 
-export function listInvoices(req, res) {
+export async function listInvoices(req, res) {
   let responseStatus = 200;
   try {
     const { id } = req.params;
     const { q = '', delivery_method = '', verification = '', date_from = '', date_to = '' } = req.query;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
-    let sql = 'SELECT * FROM supplier_invoices WHERE supplier_id = ?';
-    const params = [supplier.id];
+    const filter = { supplier_id: supplier.id };
+    if (delivery_method && delivery_method !== 'All') filter.delivery_method = delivery_method;
+    if (verification === 'verified') filter.ledger_matched = 1;
+    else if (verification === 'pending') filter.ledger_matched = 0;
+
+    let invoices = await col('supplier_invoices').find(filter, { projection: { _id: 0 } }).sort({ invoice_date: -1, id: -1 }).toArray();
     if (q && String(q).trim()) {
-      const cleanQ = `%${String(q).trim().toLowerCase()}%`;
-      sql += ' AND (LOWER(invoice_number) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(other_items_subtype) LIKE ?)';
-      params.push(cleanQ, cleanQ, cleanQ);
+      const cleanQ = String(q).trim().toLowerCase();
+      invoices = invoices.filter(
+        (i) =>
+          (i.invoice_number || '').toLowerCase().includes(cleanQ) ||
+          (i.notes || '').toLowerCase().includes(cleanQ) ||
+          (i.other_items_subtype || '').toLowerCase().includes(cleanQ)
+      );
     }
-    if (delivery_method && delivery_method !== 'All') {
-      sql += ' AND delivery_method = ?';
-      params.push(delivery_method);
-    }
-    if (verification === 'verified') {
-      sql += ' AND ledger_matched = 1';
-    } else if (verification === 'pending') {
-      sql += ' AND ledger_matched = 0';
-    }
-    if (date_from) {
-      sql += ' AND invoice_date >= ?';
-      params.push(String(date_from).slice(0, 10));
-    }
-    if (date_to) {
-      sql += ' AND invoice_date <= ?';
-      params.push(String(date_to).slice(0, 10));
-    }
-    sql += ' ORDER BY invoice_date DESC, id DESC';
+    if (date_from) invoices = invoices.filter((i) => String(i.invoice_date || '') >= String(date_from).slice(0, 10));
+    if (date_to) invoices = invoices.filter((i) => String(i.invoice_date || '') <= String(date_to).slice(0, 10));
 
     responseStatus = 200;
-    return res.status(responseStatus).json({ invoices: db.prepare(sql).all(...params) });
+    return res.status(responseStatus).json({ invoices });
   } catch (err) {
     responseStatus = 500;
     return res.status(responseStatus).json({ error: err?.message || 'Failed to list supplier invoices' });
@@ -745,12 +733,11 @@ export function listInvoices(req, res) {
   }
 }
 
-export function createInvoice(req, res) {
+export async function createInvoice(req, res) {
   let responseStatus = 201;
   try {
     const { id } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
@@ -767,64 +754,32 @@ export function createInvoice(req, res) {
       return res.status(responseStatus).json({ error: 'Invoice Number is required' });
     }
 
-    const dup = db
-      .prepare('SELECT id FROM supplier_invoices WHERE supplier_id = ? AND LOWER(invoice_number) = LOWER(?)')
-      .get(supplier.id, d.invoice_number);
-    if (dup) {
+    const existingAll = await col('supplier_invoices')
+      .find({ supplier_id: supplier.id }, { projection: { _id: 0, id: 1, invoice_number: 1 } })
+      .toArray();
+    if (existingAll.some((i) => String(i.invoice_number || '').toLowerCase() === d.invoice_number.toLowerCase())) {
       responseStatus = 409;
       return res.status(responseStatus).json({ error: `Invoice #${d.invoice_number} already exists for ${supplier.name}` });
     }
 
-    const info = db
-      .prepare(
-        `INSERT INTO supplier_invoices (
-          supplier_id, invoice_date, invoice_number, gross_amount, fixed_discount_pct, fixed_discount_amount, net_amount,
-          upvc_pprc_amount, upvc_pprc_discount_pct, upvc_pprc_discount_amount,
-          water_tanks_amount, water_tanks_discount_pct, water_tanks_discount_amount,
-          other_items_amount, other_items_discount_pct, other_items_discount_amount, other_items_subtype,
-          delivery_method, delivery_date, delivery_charges, delivery_notes,
-          issue_status, ledger_matched, reconciliation_status, reconciliation_notes, notes, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        supplier.id,
-        d.invoice_date,
-        d.invoice_number,
-        d.gross_amount,
-        d.fixed_discount_pct,
-        d.fixed_discount_amount,
-        d.net_amount,
-        d.upvc_pprc_amount,
-        d.upvc_pprc_discount_pct,
-        d.upvc_pprc_discount_amount,
-        d.water_tanks_amount,
-        d.water_tanks_discount_pct,
-        d.water_tanks_discount_amount,
-        d.other_items_amount,
-        d.other_items_discount_pct,
-        d.other_items_discount_amount,
-        d.other_items_subtype,
-        d.delivery_method,
-        d.delivery_date,
-        d.delivery_charges,
-        d.delivery_notes,
-        d.issue_status,
-        d.ledger_matched,
-        d.reconciliation_status,
-        d.reconciliation_notes,
-        d.notes,
-        req.user.id
-      );
+    const now = nowSqlDate();
+    const { id: newId } = await insertDoc('supplier_invoices', {
+      supplier_id: supplier.id,
+      ...d,
+      created_by: req.user.id,
+      created_at: now,
+      updated_at: now,
+    });
 
-    logAudit(
+    await logAudit(
       req.user,
       'CREATE_SUPPLIER_INVOICE',
       'supplier_invoice',
-      info.lastInsertRowid,
+      newId,
       `Added ${supplier.name} Invoice #${d.invoice_number} (Gross: ${d.gross_amount}, Net: ${d.net_amount})`
     );
     responseStatus = 201;
-    return res.status(responseStatus).json({ id: Number(info.lastInsertRowid) });
+    return res.status(responseStatus).json({ id: Number(newId) });
   } catch (err) {
     responseStatus = 500;
     return res.status(responseStatus).json({ error: err?.message || 'Failed to create supplier invoice' });
@@ -833,18 +788,18 @@ export function createInvoice(req, res) {
   }
 }
 
-export function updateInvoice(req, res) {
+export async function updateInvoice(req, res) {
   let responseStatus = 200;
   try {
     const { id, invoiceId } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const invIdNum = Number(invoiceId);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
-    const existing = db.prepare('SELECT * FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(invoiceId, supplier.id);
+    const existing = await col('supplier_invoices').findOne({ id: invIdNum, supplier_id: supplier.id }, { projection: { _id: 0 } });
     if (!existing) {
       responseStatus = 404;
       return res.status(responseStatus).json({ error: 'Supplier invoice not found' });
@@ -861,55 +816,17 @@ export function updateInvoice(req, res) {
       return res.status(responseStatus).json({ error: 'Invoice Number is required' });
     }
 
-    const dup = db
-      .prepare('SELECT id FROM supplier_invoices WHERE supplier_id = ? AND LOWER(invoice_number) = LOWER(?) AND id != ?')
-      .get(supplier.id, d.invoice_number, invoiceId);
-    if (dup) {
+    const existingAll = await col('supplier_invoices')
+      .find({ supplier_id: supplier.id, id: { $ne: invIdNum } }, { projection: { _id: 0, id: 1, invoice_number: 1 } })
+      .toArray();
+    if (existingAll.some((i) => String(i.invoice_number || '').toLowerCase() === d.invoice_number.toLowerCase())) {
       responseStatus = 409;
       return res.status(responseStatus).json({ error: `Another invoice #${d.invoice_number} already exists for ${supplier.name}` });
     }
 
-    db.prepare(
-      `UPDATE supplier_invoices
-       SET invoice_date = ?, invoice_number = ?, gross_amount = ?, fixed_discount_pct = ?, fixed_discount_amount = ?, net_amount = ?,
-           upvc_pprc_amount = ?, upvc_pprc_discount_pct = ?, upvc_pprc_discount_amount = ?,
-           water_tanks_amount = ?, water_tanks_discount_pct = ?, water_tanks_discount_amount = ?,
-           other_items_amount = ?, other_items_discount_pct = ?, other_items_discount_amount = ?, other_items_subtype = ?,
-           delivery_method = ?, delivery_date = ?, delivery_charges = ?, delivery_notes = ?,
-           issue_status = ?, ledger_matched = ?, reconciliation_status = ?, reconciliation_notes = ?, notes = ?,
-           updated_at = datetime('now')
-       WHERE id = ? AND supplier_id = ?`
-    ).run(
-      d.invoice_date,
-      d.invoice_number,
-      d.gross_amount,
-      d.fixed_discount_pct,
-      d.fixed_discount_amount,
-      d.net_amount,
-      d.upvc_pprc_amount,
-      d.upvc_pprc_discount_pct,
-      d.upvc_pprc_discount_amount,
-      d.water_tanks_amount,
-      d.water_tanks_discount_pct,
-      d.water_tanks_discount_amount,
-      d.other_items_amount,
-      d.other_items_discount_pct,
-      d.other_items_discount_amount,
-      d.other_items_subtype,
-      d.delivery_method,
-      d.delivery_date,
-      d.delivery_charges,
-      d.delivery_notes,
-      d.issue_status,
-      d.ledger_matched,
-      d.reconciliation_status,
-      d.reconciliation_notes,
-      d.notes,
-      invoiceId,
-      supplier.id
-    );
+    await updateDoc('supplier_invoices', { id: invIdNum, supplier_id: supplier.id }, { ...d, updated_at: nowSqlDate() });
 
-    logAudit(req.user, 'UPDATE_SUPPLIER_INVOICE', 'supplier_invoice', invoiceId, `Updated ${supplier.name} Invoice #${d.invoice_number}`);
+    await logAudit(req.user, 'UPDATE_SUPPLIER_INVOICE', 'supplier_invoice', invIdNum, `Updated ${supplier.name} Invoice #${d.invoice_number}`);
     responseStatus = 200;
     return res.status(responseStatus).json({ ok: true });
   } catch (err) {
@@ -920,25 +837,25 @@ export function updateInvoice(req, res) {
   }
 }
 
-export function deleteInvoice(req, res) {
+export async function deleteInvoice(req, res) {
   let responseStatus = 200;
   try {
     const { id, invoiceId } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const invIdNum = Number(invoiceId);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
-    const existing = db.prepare('SELECT * FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(invoiceId, supplier.id);
+    const existing = await col('supplier_invoices').findOne({ id: invIdNum, supplier_id: supplier.id }, { projection: { _id: 0 } });
     if (!existing) {
       responseStatus = 404;
       return res.status(responseStatus).json({ error: 'Supplier invoice not found' });
     }
 
-    db.prepare('DELETE FROM supplier_invoices WHERE id = ? AND supplier_id = ?').run(invoiceId, supplier.id);
-    logAudit(req.user, 'DELETE_SUPPLIER_INVOICE', 'supplier_invoice', invoiceId, `Deleted ${supplier.name} Invoice #${existing.invoice_number}`);
+    await deleteDocs('supplier_invoices', { id: invIdNum, supplier_id: supplier.id });
+    await logAudit(req.user, 'DELETE_SUPPLIER_INVOICE', 'supplier_invoice', invIdNum, `Deleted ${supplier.name} Invoice #${existing.invoice_number}`);
     responseStatus = 200;
     return res.status(responseStatus).json({ ok: true });
   } catch (err) {
@@ -950,41 +867,28 @@ export function deleteInvoice(req, res) {
 }
 
 // ==================== SUPPLIER PAYMENTS ====================
-export function listPayments(req, res) {
+export async function listPayments(req, res) {
   let responseStatus = 200;
   try {
     const { id } = req.params;
     const { verification = '', method = '', date_from = '', date_to = '' } = req.query;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
-    let sql = 'SELECT * FROM supplier_payments WHERE supplier_id = ?';
-    const params = [supplier.id];
-    if (verification === 'verified') {
-      sql += ' AND ledger_deducted = 1';
-    } else if (verification === 'pending') {
-      sql += ' AND ledger_deducted = 0';
-    }
-    if (method && method !== 'All') {
-      sql += ' AND payment_method = ?';
-      params.push(method);
-    }
-    if (date_from) {
-      sql += ' AND payment_date >= ?';
-      params.push(String(date_from).slice(0, 10));
-    }
-    if (date_to) {
-      sql += ' AND payment_date <= ?';
-      params.push(String(date_to).slice(0, 10));
-    }
-    sql += ' ORDER BY payment_date DESC, id DESC';
+    const filter = { supplier_id: supplier.id };
+    if (verification === 'verified') filter.ledger_deducted = 1;
+    else if (verification === 'pending') filter.ledger_deducted = 0;
+    if (method && method !== 'All') filter.payment_method = method;
+
+    let payments = await col('supplier_payments').find(filter, { projection: { _id: 0 } }).sort({ payment_date: -1, id: -1 }).toArray();
+    if (date_from) payments = payments.filter((p) => String(p.payment_date || '') >= String(date_from).slice(0, 10));
+    if (date_to) payments = payments.filter((p) => String(p.payment_date || '') <= String(date_to).slice(0, 10));
 
     responseStatus = 200;
-    return res.status(responseStatus).json({ payments: db.prepare(sql).all(...params) });
+    return res.status(responseStatus).json({ payments });
   } catch (err) {
     responseStatus = 500;
     return res.status(responseStatus).json({ error: err?.message || 'Failed to list payments' });
@@ -993,12 +897,11 @@ export function listPayments(req, res) {
   }
 }
 
-export function createPayment(req, res) {
+export async function createPayment(req, res) {
   let responseStatus = 201;
   try {
     const { id } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
@@ -1017,31 +920,27 @@ export function createPayment(req, res) {
     const verifStatus = deducted ? 'Verified' : 'Pending Verification';
     const validReconcil = ['Matched', 'Not Matched', 'Pending Verification', 'Disputed'];
     const reconcil = validReconcil.includes(reconciliation_status) ? reconciliation_status : deducted ? 'Matched' : 'Pending Verification';
+    const now = nowSqlDate();
 
-    const info = db
-      .prepare(
-        `INSERT INTO supplier_payments (
-          supplier_id, payment_date, amount, payment_method, reference_number, notes,
-          ledger_deducted, verification_status, reconciliation_status, reconciliation_notes, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        supplier.id,
-        String(payment_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
-        amt,
-        method,
-        String(reference_number || '').trim(),
-        String(notes || '').trim(),
-        deducted,
-        verifStatus,
-        reconcil,
-        String(reconciliation_notes || '').trim(),
-        req.user.id
-      );
+    const { id: newId } = await insertDoc('supplier_payments', {
+      supplier_id: supplier.id,
+      payment_date: String(payment_date || todayDate()).slice(0, 10),
+      amount: amt,
+      payment_method: method,
+      reference_number: String(reference_number || '').trim(),
+      notes: String(notes || '').trim(),
+      ledger_deducted: deducted,
+      verification_status: verifStatus,
+      reconciliation_status: reconcil,
+      reconciliation_notes: String(reconciliation_notes || '').trim(),
+      created_by: req.user.id,
+      created_at: now,
+      updated_at: now,
+    });
 
-    logAudit(req.user, 'CREATE_SUPPLIER_PAYMENT', 'supplier_payment', info.lastInsertRowid, `Recorded ${method} payment of ${amt} to ${supplier.name}`);
+    await logAudit(req.user, 'CREATE_SUPPLIER_PAYMENT', 'supplier_payment', newId, `Recorded ${method} payment of ${amt} to ${supplier.name}`);
     responseStatus = 201;
-    return res.status(responseStatus).json({ id: Number(info.lastInsertRowid) });
+    return res.status(responseStatus).json({ id: Number(newId) });
   } catch (err) {
     responseStatus = 500;
     return res.status(responseStatus).json({ error: err?.message || 'Failed to record payment' });
@@ -1050,18 +949,18 @@ export function createPayment(req, res) {
   }
 }
 
-export function updatePayment(req, res) {
+export async function updatePayment(req, res) {
   let responseStatus = 200;
   try {
     const { id, paymentId } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const payIdNum = Number(paymentId);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
-    const existing = db.prepare('SELECT * FROM supplier_payments WHERE id = ? AND supplier_id = ?').get(paymentId, supplier.id);
+    const existing = await col('supplier_payments').findOne({ id: payIdNum, supplier_id: supplier.id }, { projection: { _id: 0 } });
     if (!existing) {
       responseStatus = 404;
       return res.status(responseStatus).json({ error: 'Payment record not found' });
@@ -1084,27 +983,24 @@ export function updatePayment(req, res) {
         ? 'Matched'
         : 'Pending Verification';
 
-    db.prepare(
-      `UPDATE supplier_payments
-       SET payment_date = ?, amount = ?, payment_method = ?, reference_number = ?, notes = ?,
-           ledger_deducted = ?, verification_status = ?, reconciliation_status = ?, reconciliation_notes = ?,
-           updated_at = datetime('now')
-       WHERE id = ? AND supplier_id = ?`
-    ).run(
-      b.payment_date !== undefined ? String(b.payment_date).slice(0, 10) : existing.payment_date,
-      amt,
-      method,
-      b.reference_number !== undefined ? String(b.reference_number).trim() : existing.reference_number,
-      b.notes !== undefined ? String(b.notes).trim() : existing.notes,
-      deducted,
-      verifStatus,
-      reconcil,
-      b.reconciliation_notes !== undefined ? String(b.reconciliation_notes).trim() : existing.reconciliation_notes,
-      paymentId,
-      supplier.id
+    await updateDoc(
+      'supplier_payments',
+      { id: payIdNum, supplier_id: supplier.id },
+      {
+        payment_date: b.payment_date !== undefined ? String(b.payment_date).slice(0, 10) : existing.payment_date,
+        amount: amt,
+        payment_method: method,
+        reference_number: b.reference_number !== undefined ? String(b.reference_number).trim() : existing.reference_number,
+        notes: b.notes !== undefined ? String(b.notes).trim() : existing.notes,
+        ledger_deducted: deducted,
+        verification_status: verifStatus,
+        reconciliation_status: reconcil,
+        reconciliation_notes: b.reconciliation_notes !== undefined ? String(b.reconciliation_notes).trim() : existing.reconciliation_notes,
+        updated_at: nowSqlDate(),
+      }
     );
 
-    logAudit(req.user, 'UPDATE_SUPPLIER_PAYMENT', 'supplier_payment', paymentId, `Updated ${supplier.name} payment (${amt} ${method}, ${verifStatus})`);
+    await logAudit(req.user, 'UPDATE_SUPPLIER_PAYMENT', 'supplier_payment', payIdNum, `Updated ${supplier.name} payment (${amt} ${method}, ${verifStatus})`);
     responseStatus = 200;
     return res.status(responseStatus).json({ ok: true });
   } catch (err) {
@@ -1115,29 +1011,29 @@ export function updatePayment(req, res) {
   }
 }
 
-export function deletePayment(req, res) {
+export async function deletePayment(req, res) {
   let responseStatus = 200;
   try {
     const { id, paymentId } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const payIdNum = Number(paymentId);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
-    const existing = db.prepare('SELECT * FROM supplier_payments WHERE id = ? AND supplier_id = ?').get(paymentId, supplier.id);
+    const existing = await col('supplier_payments').findOne({ id: payIdNum, supplier_id: supplier.id }, { projection: { _id: 0 } });
     if (!existing) {
       responseStatus = 404;
       return res.status(responseStatus).json({ error: 'Payment record not found' });
     }
 
-    db.prepare('DELETE FROM supplier_payments WHERE id = ? AND supplier_id = ?').run(paymentId, supplier.id);
-    logAudit(
+    await deleteDocs('supplier_payments', { id: payIdNum, supplier_id: supplier.id });
+    await logAudit(
       req.user,
       'DELETE_SUPPLIER_PAYMENT',
       'supplier_payment',
-      paymentId,
+      payIdNum,
       `Deleted payment of ${existing.amount} (${existing.payment_date}) from ${supplier.name}`,
       existing
     );
@@ -1152,73 +1048,63 @@ export function deletePayment(req, res) {
 }
 
 // ==================== INCENTIVES & ADJUSTMENTS ====================
-function syncIncentiveAccountAdjustment(db, supplierId, incentiveId, incData, userId) {
-  const existingAdj = db.prepare('SELECT * FROM supplier_adjustments WHERE incentive_id = ?').get(incentiveId);
+async function syncIncentiveAccountAdjustment(supplierId, incentiveId, incData, userId) {
+  const existingAdj = await col('supplier_adjustments').findOne({ incentive_id: incentiveId }, { projection: { _id: 0 } });
+  const now = nowSqlDate();
   if (incData.status === 'Adjusted in Account') {
     const desc = `Account Adjustment — ${incData.period_label || incData.period_type} Incentive${
       incData.reference_number ? ` (${incData.reference_number})` : ''
     }`;
     if (existingAdj) {
-      db.prepare(
-        `UPDATE supplier_adjustments
-         SET adjustment_date = ?, amount = ?, reference_number = ?, description = ?,
-             reconciliation_status = ?, notes = ?, updated_at = datetime('now')
-         WHERE id = ?`
-      ).run(
-        incData.incentive_date,
-        incData.amount,
-        incData.reference_number,
-        desc,
-        incData.reconciliation_matched ? 'Matched' : 'Pending Verification',
-        incData.notes,
-        existingAdj.id
+      await updateDoc(
+        'supplier_adjustments',
+        { id: existingAdj.id },
+        {
+          adjustment_date: incData.incentive_date,
+          amount: incData.amount,
+          reference_number: incData.reference_number,
+          description: desc,
+          reconciliation_status: incData.reconciliation_matched ? 'Matched' : 'Pending Verification',
+          notes: incData.notes,
+          updated_at: now,
+        }
       );
     } else {
-      db.prepare(
-        `INSERT INTO supplier_adjustments (
-          supplier_id, adjustment_date, adjustment_type, amount, reference_number,
-          description, incentive_id, reconciliation_status, notes, created_by
-        ) VALUES (?, ?, 'Credit', ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        supplierId,
-        incData.incentive_date,
-        incData.amount,
-        incData.reference_number,
-        desc,
-        incentiveId,
-        incData.reconciliation_matched ? 'Matched' : 'Pending Verification',
-        incData.notes,
-        userId
-      );
+      await insertDoc('supplier_adjustments', {
+        supplier_id: supplierId,
+        adjustment_date: incData.incentive_date,
+        adjustment_type: 'Credit',
+        amount: incData.amount,
+        reference_number: incData.reference_number,
+        description: desc,
+        incentive_id: incentiveId,
+        reconciliation_status: incData.reconciliation_matched ? 'Matched' : 'Pending Verification',
+        notes: incData.notes,
+        created_by: userId,
+        created_at: now,
+        updated_at: now,
+      });
     }
   } else if (existingAdj) {
-    db.prepare('DELETE FROM supplier_adjustments WHERE id = ?').run(existingAdj.id);
+    await deleteDocs('supplier_adjustments', { id: existingAdj.id });
   }
 }
 
-export function previewEligiblePeriodSales(req, res) {
+export async function previewEligiblePeriodSales(req, res) {
   let responseStatus = 200;
   try {
     const { id } = req.params;
     const { period_start = '', period_end = '' } = req.query;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
-    let sql = 'SELECT * FROM supplier_invoices WHERE supplier_id = ?';
-    const params = [supplier.id];
-    if (period_start) {
-      sql += ' AND invoice_date >= ?';
-      params.push(String(period_start).slice(0, 10));
-    }
-    if (period_end) {
-      sql += ' AND invoice_date <= ?';
-      params.push(String(period_end).slice(0, 10));
-    }
-    const rows = db.prepare(sql).all(...params);
+    let rows = await col('supplier_invoices').find({ supplier_id: supplier.id }, { projection: { _id: 0 } }).toArray();
+    if (period_start) rows = rows.filter((r) => String(r.invoice_date || '') >= String(period_start).slice(0, 10));
+    if (period_end) rows = rows.filter((r) => String(r.invoice_date || '') <= String(period_end).slice(0, 10));
+
     const eligibleSales = roundMoney(rows.reduce((s, r) => s + Number(r.upvc_pprc_amount || 0), 0));
     const fixedDiscount = roundMoney(rows.reduce((s, r) => s + computeUpvcDiscountForInvoice(r), 0));
 
@@ -1236,29 +1122,27 @@ export function previewEligiblePeriodSales(req, res) {
   }
 }
 
-export function listIncentives(req, res) {
+export async function listIncentives(req, res) {
   let responseStatus = 200;
   try {
     const { id } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
-    const incentives = db
-      .prepare(
-        `SELECT si.*, inv.invoice_number AS linked_invoice_number
-         FROM supplier_incentives si
-         LEFT JOIN supplier_invoices inv ON inv.id = si.linked_invoice_id
-         WHERE si.supplier_id = ?
-         ORDER BY si.incentive_date DESC, si.id DESC`
-      )
-      .all(supplier.id);
-    const adjustments = db
-      .prepare('SELECT * FROM supplier_adjustments WHERE supplier_id = ? ORDER BY adjustment_date DESC, id DESC')
-      .all(supplier.id);
+    const [rawIncentives, invoices, adjustments] = await Promise.all([
+      col('supplier_incentives').find({ supplier_id: supplier.id }, { projection: { _id: 0 } }).sort({ incentive_date: -1, id: -1 }).toArray(),
+      col('supplier_invoices').find({ supplier_id: supplier.id }, { projection: { _id: 0, id: 1, invoice_number: 1 } }).toArray(),
+      col('supplier_adjustments').find({ supplier_id: supplier.id }, { projection: { _id: 0 } }).sort({ adjustment_date: -1, id: -1 }).toArray(),
+    ]);
+
+    const invMap = new Map(invoices.map((i) => [i.id, i.invoice_number]));
+    const incentives = rawIncentives.map((si) => ({
+      ...si,
+      linked_invoice_number: si.linked_invoice_id ? invMap.get(si.linked_invoice_id) || null : null,
+    }));
 
     responseStatus = 200;
     return res.status(responseStatus).json({ incentives, adjustments });
@@ -1270,14 +1154,11 @@ export function listIncentives(req, res) {
   }
 }
 
-export function createIncentive(req, res) {
+export async function createIncentive(req, res) {
   let responseStatus = 201;
-  let inTx = false;
-  let db = null;
   try {
     const { id } = req.params;
-    db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
@@ -1298,25 +1179,21 @@ export function createIncentive(req, res) {
     let eligibleSnapshot = roundMoney(Number(b.eligible_sales_snapshot || 0));
     if (eligibleSnapshot === 0 && (periodStart || periodEnd || b.linked_invoice_id)) {
       if (b.linked_invoice_id) {
-        const inv = db.prepare('SELECT upvc_pprc_amount FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(b.linked_invoice_id, supplier.id);
+        const inv = await col('supplier_invoices').findOne(
+          { id: Number(b.linked_invoice_id), supplier_id: supplier.id },
+          { projection: { _id: 0, upvc_pprc_amount: 1 } }
+        );
         eligibleSnapshot = roundMoney(Number(inv?.upvc_pprc_amount || 0));
       } else {
-        let sql = 'SELECT COALESCE(SUM(upvc_pprc_amount), 0) AS s FROM supplier_invoices WHERE supplier_id = ?';
-        const p = [supplier.id];
-        if (periodStart) {
-          sql += ' AND invoice_date >= ?';
-          p.push(periodStart);
-        }
-        if (periodEnd) {
-          sql += ' AND invoice_date <= ?';
-          p.push(periodEnd);
-        }
-        eligibleSnapshot = roundMoney(Number(db.prepare(sql).get(...p).s || 0));
+        let invs = await col('supplier_invoices').find({ supplier_id: supplier.id }, { projection: { _id: 0, invoice_date: 1, upvc_pprc_amount: 1 } }).toArray();
+        if (periodStart) invs = invs.filter((r) => String(r.invoice_date || '') >= periodStart);
+        if (periodEnd) invs = invs.filter((r) => String(r.invoice_date || '') <= periodEnd);
+        eligibleSnapshot = roundMoney(invs.reduce((s, r) => s + Number(r.upvc_pprc_amount || 0), 0));
       }
     }
 
     const incData = {
-      incentive_date: String(b.incentive_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+      incentive_date: String(b.incentive_date || todayDate()).slice(0, 10),
       period_type: periodType,
       period_label: String(b.period_label || periodType).trim(),
       period_start: periodStart,
@@ -1331,45 +1208,20 @@ export function createIncentive(req, res) {
       notes: String(b.notes || '').trim(),
     };
 
-    db.exec('BEGIN');
-    inTx = true;
-    const info = db
-      .prepare(
-        `INSERT INTO supplier_incentives (
-          supplier_id, incentive_date, period_type, period_label, period_start, period_end,
-          eligible_sales_snapshot, amount, reference_number, status, linked_invoice_id,
-          reconciliation_matched, reconciliation_notes, notes, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        supplier.id,
-        incData.incentive_date,
-        incData.period_type,
-        incData.period_label,
-        incData.period_start,
-        incData.period_end,
-        incData.eligible_sales_snapshot,
-        incData.amount,
-        incData.reference_number,
-        incData.status,
-        incData.linked_invoice_id,
-        incData.reconciliation_matched,
-        incData.reconciliation_notes,
-        incData.notes,
-        req.user.id
-      );
+    const now = nowSqlDate();
+    const { id: incId } = await insertDoc('supplier_incentives', {
+      supplier_id: supplier.id,
+      ...incData,
+      created_by: req.user.id,
+      created_at: now,
+      updated_at: now,
+    });
 
-    const incId = Number(info.lastInsertRowid);
-    syncIncentiveAccountAdjustment(db, supplier.id, incId, incData, req.user.id);
-    logAudit(req.user, 'CREATE_SUPPLIER_INCENTIVE', 'supplier_incentive', incId, `Recorded ${supplier.name} incentive ${amt} (${status})`);
-    db.exec('COMMIT');
-    inTx = false;
+    await syncIncentiveAccountAdjustment(supplier.id, incId, incData, req.user.id);
+    await logAudit(req.user, 'CREATE_SUPPLIER_INCENTIVE', 'supplier_incentive', incId, `Recorded ${supplier.name} incentive ${amt} (${status})`);
     responseStatus = 201;
     return res.status(responseStatus).json({ id: incId });
   } catch (err) {
-    if (inTx && db) {
-      try { db.exec('ROLLBACK'); } catch {}
-    }
     responseStatus = 500;
     return res.status(responseStatus).json({ error: err?.message || 'Failed to record incentive' });
   } finally {
@@ -1377,20 +1229,18 @@ export function createIncentive(req, res) {
   }
 }
 
-export function updateIncentive(req, res) {
+export async function updateIncentive(req, res) {
   let responseStatus = 200;
-  let inTx = false;
-  let db = null;
   try {
     const { id, incentiveId } = req.params;
-    db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const incIdNum = Number(incentiveId);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
-    const existing = db.prepare('SELECT * FROM supplier_incentives WHERE id = ? AND supplier_id = ?').get(incentiveId, supplier.id);
+    const existing = await col('supplier_incentives').findOne({ id: incIdNum, supplier_id: supplier.id }, { projection: { _id: 0 } });
     if (!existing) {
       responseStatus = 404;
       return res.status(responseStatus).json({ error: 'Incentive record not found' });
@@ -1420,42 +1270,12 @@ export function updateIncentive(req, res) {
       notes: b.notes !== undefined ? String(b.notes).trim() : existing.notes,
     };
 
-    db.exec('BEGIN');
-    inTx = true;
-    db.prepare(
-      `UPDATE supplier_incentives
-       SET incentive_date = ?, period_type = ?, period_label = ?, period_start = ?, period_end = ?,
-           eligible_sales_snapshot = ?, amount = ?, reference_number = ?, status = ?, linked_invoice_id = ?,
-           reconciliation_matched = ?, reconciliation_notes = ?, notes = ?, updated_at = datetime('now')
-       WHERE id = ? AND supplier_id = ?`
-    ).run(
-      incData.incentive_date,
-      incData.period_type,
-      incData.period_label,
-      incData.period_start,
-      incData.period_end,
-      incData.eligible_sales_snapshot,
-      incData.amount,
-      incData.reference_number,
-      incData.status,
-      incData.linked_invoice_id,
-      incData.reconciliation_matched,
-      incData.reconciliation_notes,
-      incData.notes,
-      incentiveId,
-      supplier.id
-    );
-
-    syncIncentiveAccountAdjustment(db, supplier.id, Number(incentiveId), incData, req.user.id);
-    logAudit(req.user, 'UPDATE_SUPPLIER_INCENTIVE', 'supplier_incentive', incentiveId, `Updated ${supplier.name} incentive (${incData.status})`);
-    db.exec('COMMIT');
-    inTx = false;
+    await updateDoc('supplier_incentives', { id: incIdNum, supplier_id: supplier.id }, { ...incData, updated_at: nowSqlDate() });
+    await syncIncentiveAccountAdjustment(supplier.id, incIdNum, incData, req.user.id);
+    await logAudit(req.user, 'UPDATE_SUPPLIER_INCENTIVE', 'supplier_incentive', incIdNum, `Updated ${supplier.name} incentive (${incData.status})`);
     responseStatus = 200;
     return res.status(responseStatus).json({ ok: true });
   } catch (err) {
-    if (inTx && db) {
-      try { db.exec('ROLLBACK'); } catch {}
-    }
     responseStatus = 500;
     return res.status(responseStatus).json({ error: err?.message || 'Failed to update incentive' });
   } finally {
@@ -1463,38 +1283,29 @@ export function updateIncentive(req, res) {
   }
 }
 
-export function deleteIncentive(req, res) {
+export async function deleteIncentive(req, res) {
   let responseStatus = 200;
-  let inTx = false;
-  let db = null;
   try {
     const { id, incentiveId } = req.params;
-    db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const incIdNum = Number(incentiveId);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
-    const existing = db.prepare('SELECT * FROM supplier_incentives WHERE id = ? AND supplier_id = ?').get(incentiveId, supplier.id);
+    const existing = await col('supplier_incentives').findOne({ id: incIdNum, supplier_id: supplier.id }, { projection: { _id: 0 } });
     if (!existing) {
       responseStatus = 404;
       return res.status(responseStatus).json({ error: 'Incentive record not found' });
     }
 
-    db.exec('BEGIN');
-    inTx = true;
-    db.prepare('DELETE FROM supplier_adjustments WHERE incentive_id = ?').run(incentiveId);
-    db.prepare('DELETE FROM supplier_incentives WHERE id = ? AND supplier_id = ?').run(incentiveId, supplier.id);
-    logAudit(req.user, 'DELETE_SUPPLIER_INCENTIVE', 'supplier_incentive', incentiveId, `Deleted ${supplier.name} incentive ${existing.amount}`);
-    db.exec('COMMIT');
-    inTx = false;
+    await deleteDocs('supplier_adjustments', { incentive_id: incIdNum });
+    await deleteDocs('supplier_incentives', { id: incIdNum, supplier_id: supplier.id });
+    await logAudit(req.user, 'DELETE_SUPPLIER_INCENTIVE', 'supplier_incentive', incIdNum, `Deleted ${supplier.name} incentive ${existing.amount}`);
     responseStatus = 200;
     return res.status(responseStatus).json({ ok: true });
   } catch (err) {
-    if (inTx && db) {
-      try { db.exec('ROLLBACK'); } catch {}
-    }
     responseStatus = 500;
     return res.status(responseStatus).json({ error: err?.message || 'Failed to delete incentive' });
   } finally {
@@ -1502,13 +1313,12 @@ export function deleteIncentive(req, res) {
   }
 }
 
-// Explicit Account Adjustment Entry (separate from automatic incentive payouts)
-export function createAdjustment(req, res) {
+// Explicit Account Adjustment Entry
+export async function createAdjustment(req, res) {
   let responseStatus = 201;
   try {
     const { id } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
@@ -1521,27 +1331,26 @@ export function createAdjustment(req, res) {
       return res.status(responseStatus).json({ error: 'Adjustment amount (> 0) and description are required' });
     }
     const type = adjustment_type === 'Debit' ? 'Debit' : 'Credit';
+    const now = nowSqlDate();
 
-    const info = db
-      .prepare(
-        `INSERT INTO supplier_adjustments (
-          supplier_id, adjustment_date, adjustment_type, amount, reference_number, description, notes, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        supplier.id,
-        String(adjustment_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
-        type,
-        amt,
-        String(reference_number || '').trim(),
-        String(description).trim(),
-        String(notes || '').trim(),
-        req.user.id
-      );
+    const { id: newId } = await insertDoc('supplier_adjustments', {
+      supplier_id: supplier.id,
+      adjustment_date: String(adjustment_date || todayDate()).slice(0, 10),
+      adjustment_type: type,
+      amount: amt,
+      reference_number: String(reference_number || '').trim(),
+      description: String(description).trim(),
+      incentive_id: null,
+      reconciliation_status: 'Pending Verification',
+      notes: String(notes || '').trim(),
+      created_by: req.user.id,
+      created_at: now,
+      updated_at: now,
+    });
 
-    logAudit(req.user, 'CREATE_SUPPLIER_ADJUSTMENT', 'supplier_adjustment', info.lastInsertRowid, `${supplier.name} ${type} adjustment of ${amt}: ${description}`);
+    await logAudit(req.user, 'CREATE_SUPPLIER_ADJUSTMENT', 'supplier_adjustment', newId, `${supplier.name} ${type} adjustment of ${amt}: ${description}`);
     responseStatus = 201;
-    return res.status(responseStatus).json({ id: Number(info.lastInsertRowid) });
+    return res.status(responseStatus).json({ id: Number(newId) });
   } catch (err) {
     responseStatus = 500;
     return res.status(responseStatus).json({ error: err?.message || 'Failed to create adjustment' });
@@ -1550,25 +1359,25 @@ export function createAdjustment(req, res) {
   }
 }
 
-export function deleteAdjustment(req, res) {
+export async function deleteAdjustment(req, res) {
   let responseStatus = 200;
   try {
     const { id, adjustmentId } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const adjIdNum = Number(adjustmentId);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
-    const existing = db.prepare('SELECT * FROM supplier_adjustments WHERE id = ? AND supplier_id = ?').get(adjustmentId, supplier.id);
+    const existing = await col('supplier_adjustments').findOne({ id: adjIdNum, supplier_id: supplier.id }, { projection: { _id: 0 } });
     if (!existing) {
       responseStatus = 404;
       return res.status(responseStatus).json({ error: 'Adjustment not found' });
     }
 
-    db.prepare('DELETE FROM supplier_adjustments WHERE id = ? AND supplier_id = ?').run(adjustmentId, supplier.id);
-    logAudit(req.user, 'DELETE_SUPPLIER_ADJUSTMENT', 'supplier_adjustment', adjustmentId, `Deleted ${supplier.name} adjustment ${existing.amount}`);
+    await deleteDocs('supplier_adjustments', { id: adjIdNum, supplier_id: supplier.id });
+    await logAudit(req.user, 'DELETE_SUPPLIER_ADJUSTMENT', 'supplier_adjustment', adjIdNum, `Deleted ${supplier.name} adjustment ${existing.amount}`);
     responseStatus = 200;
     return res.status(responseStatus).json({ ok: true });
   } catch (err) {
@@ -1580,64 +1389,80 @@ export function deleteAdjustment(req, res) {
 }
 
 // ==================== LEDGER & RECONCILIATION ====================
-export function updateReconciliationItem(req, res) {
+export async function updateReconciliationItem(req, res) {
   let responseStatus = 200;
   try {
     const { id } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
     }
 
     const { item_type, item_id, verified, reconciliation_status, reconciliation_notes } = req.body || {};
+    const targetId = Number(item_id);
     const validStatuses = ['Matched', 'Not Matched', 'Pending Verification', 'Disputed'];
     const statusVal = validStatuses.includes(reconciliation_status) ? reconciliation_status : verified ? 'Matched' : 'Pending Verification';
     const notesVal = reconciliation_notes !== undefined ? String(reconciliation_notes).trim() : null;
+    const now = nowSqlDate();
 
     if (item_type === 'invoice') {
-      const cur = db.prepare('SELECT * FROM supplier_invoices WHERE id = ? AND supplier_id = ?').get(item_id, supplier.id);
+      const cur = await col('supplier_invoices').findOne({ id: targetId, supplier_id: supplier.id }, { projection: { _id: 0 } });
       if (!cur) {
         responseStatus = 404;
         return res.status(responseStatus).json({ error: 'Invoice not found' });
       }
       const nextMatched = verified !== undefined ? (verified ? 1 : 0) : statusVal === 'Matched' ? 1 : 0;
-      db.prepare(
-        `UPDATE supplier_invoices SET ledger_matched = ?, reconciliation_status = ?, reconciliation_notes = ?, updated_at = datetime('now') WHERE id = ?`
-      ).run(nextMatched, statusVal, notesVal !== null ? notesVal : cur.reconciliation_notes, item_id);
+      await updateDoc(
+        'supplier_invoices',
+        { id: targetId },
+        {
+          ledger_matched: nextMatched,
+          reconciliation_status: statusVal,
+          reconciliation_notes: notesVal !== null ? notesVal : cur.reconciliation_notes,
+          updated_at: now,
+        }
+      );
     } else if (item_type === 'payment') {
-      const cur = db.prepare('SELECT * FROM supplier_payments WHERE id = ? AND supplier_id = ?').get(item_id, supplier.id);
+      const cur = await col('supplier_payments').findOne({ id: targetId, supplier_id: supplier.id }, { projection: { _id: 0 } });
       if (!cur) {
         responseStatus = 404;
         return res.status(responseStatus).json({ error: 'Payment not found' });
       }
       const nextDeducted = verified !== undefined ? (verified ? 1 : 0) : statusVal === 'Matched' ? 1 : 0;
-      db.prepare(
-        `UPDATE supplier_payments SET ledger_deducted = ?, verification_status = ?, reconciliation_status = ?, reconciliation_notes = ?, updated_at = datetime('now') WHERE id = ?`
-      ).run(
-        nextDeducted,
-        nextDeducted ? 'Verified' : 'Pending Verification',
-        statusVal,
-        notesVal !== null ? notesVal : cur.reconciliation_notes,
-        item_id
+      await updateDoc(
+        'supplier_payments',
+        { id: targetId },
+        {
+          ledger_deducted: nextDeducted,
+          verification_status: nextDeducted ? 'Verified' : 'Pending Verification',
+          reconciliation_status: statusVal,
+          reconciliation_notes: notesVal !== null ? notesVal : cur.reconciliation_notes,
+          updated_at: now,
+        }
       );
     } else if (item_type === 'incentive') {
-      const cur = db.prepare('SELECT * FROM supplier_incentives WHERE id = ? AND supplier_id = ?').get(item_id, supplier.id);
+      const cur = await col('supplier_incentives').findOne({ id: targetId, supplier_id: supplier.id }, { projection: { _id: 0 } });
       if (!cur) {
         responseStatus = 404;
         return res.status(responseStatus).json({ error: 'Incentive not found' });
       }
       const nextMatched = verified !== undefined ? (verified ? 1 : 0) : statusVal === 'Matched' ? 1 : 0;
-      db.prepare(
-        `UPDATE supplier_incentives SET reconciliation_matched = ?, reconciliation_notes = ?, updated_at = datetime('now') WHERE id = ?`
-      ).run(nextMatched, notesVal !== null ? notesVal : cur.reconciliation_notes, item_id);
+      await updateDoc(
+        'supplier_incentives',
+        { id: targetId },
+        {
+          reconciliation_matched: nextMatched,
+          reconciliation_notes: notesVal !== null ? notesVal : cur.reconciliation_notes,
+          updated_at: now,
+        }
+      );
     } else {
       responseStatus = 400;
       return res.status(responseStatus).json({ error: 'item_type must be invoice, payment, or incentive' });
     }
 
-    logAudit(req.user, 'RECONCILE_SUPPLIER_ITEM', `supplier_${item_type}`, item_id, `Reconciled ${item_type} #${item_id} (${statusVal})`);
+    await logAudit(req.user, 'RECONCILE_SUPPLIER_ITEM', `supplier_${item_type}`, targetId, `Reconciled ${item_type} #${targetId} (${statusVal})`);
     responseStatus = 200;
     return res.status(responseStatus).json({ ok: true });
   } catch (err) {
@@ -1649,20 +1474,17 @@ export function updateReconciliationItem(req, res) {
 }
 
 // ==================== 11 SUPPLIER REPORTS + EXCEL EXPORT ====================
-function buildSupplierReport(db, supplier, reportType, bounds) {
+async function buildSupplierReport(supplier, reportType, bounds) {
   const { dateFrom, dateTo } = bounds;
-  const allInvoices = db
-    .prepare('SELECT * FROM supplier_invoices WHERE supplier_id = ? ORDER BY invoice_date DESC, id DESC')
-    .all(supplier.id)
-    .filter((i) => inRange(i.invoice_date, dateFrom, dateTo));
-  const allPayments = db
-    .prepare('SELECT * FROM supplier_payments WHERE supplier_id = ? ORDER BY payment_date DESC, id DESC')
-    .all(supplier.id)
-    .filter((p) => inRange(p.payment_date, dateFrom, dateTo));
-  const allIncentives = db
-    .prepare('SELECT * FROM supplier_incentives WHERE supplier_id = ? ORDER BY incentive_date DESC, id DESC')
-    .all(supplier.id)
-    .filter((inc) => inRange(inc.incentive_date, dateFrom, dateTo));
+  const [rawInvoices, rawPayments, rawIncentives] = await Promise.all([
+    col('supplier_invoices').find({ supplier_id: supplier.id }, { projection: { _id: 0 } }).sort({ invoice_date: -1, id: -1 }).toArray(),
+    col('supplier_payments').find({ supplier_id: supplier.id }, { projection: { _id: 0 } }).sort({ payment_date: -1, id: -1 }).toArray(),
+    col('supplier_incentives').find({ supplier_id: supplier.id }, { projection: { _id: 0 } }).sort({ incentive_date: -1, id: -1 }).toArray(),
+  ]);
+
+  const allInvoices = rawInvoices.filter((i) => inRange(i.invoice_date, dateFrom, dateTo));
+  const allPayments = rawPayments.filter((p) => inRange(p.payment_date, dateFrom, dateTo));
+  const allIncentives = rawIncentives.filter((inc) => inRange(inc.incentive_date, dateFrom, dateTo));
 
   switch (reportType) {
     case 'monthly-purchase': {
@@ -1704,7 +1526,7 @@ function buildSupplierReport(db, supplier, reportType, bounds) {
     }
 
     case 'category-sales': {
-      const fin = computeSupplierFinancials(db, supplier, bounds);
+      const fin = await computeSupplierFinancials(supplier, bounds);
       const cr = fin.categoryReports;
       return {
         title: `${supplier.name} Category-wise Sales Report`,
@@ -1829,7 +1651,7 @@ function buildSupplierReport(db, supplier, reportType, bounds) {
     }
 
     case 'outstanding-balance': {
-      const fin = computeSupplierFinancials(db, supplier, bounds);
+      const fin = await computeSupplierFinancials(supplier, bounds);
       return {
         title: `${supplier.name} Outstanding Balance Ledger`,
         rows: fin.ledger.rows.map((r) => ({
@@ -1901,8 +1723,7 @@ export async function getSupplierReport(req, res) {
   let responseStatus = 200;
   try {
     const { id, reportType } = req.params;
-    const db = getDb();
-    const supplier = getSupplierOr404(db, id, res);
+    const supplier = await getSupplierOr404(id, res);
     if (!supplier) {
       responseStatus = 404;
       return;
@@ -1910,7 +1731,7 @@ export async function getSupplierReport(req, res) {
 
     const { preset = 'all_time', date_from = '', date_to = '', format = 'json' } = req.query;
     const bounds = resolveDateBounds(String(preset), String(date_from), String(date_to));
-    const report = buildSupplierReport(db, supplier, reportType, bounds);
+    const report = await buildSupplierReport(supplier, reportType, bounds);
     if (!report) {
       responseStatus = 404;
       return res.status(responseStatus).json({ error: 'Unknown supplier report type' });

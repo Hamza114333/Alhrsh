@@ -1,6 +1,6 @@
 import express from 'express';
 import multer from 'multer';
-import { getDb, logAudit } from '../db.js';
+import { col, insertDoc, insertManyDocs, logAudit, nextId, nextIds, nowSqlDate, todayDate, updateDoc, deleteDocs } from '../db.js';
 import { hasPermission, requireAuth, requirePermission } from '../middleware.js';
 import { calcDiscountedUnitPrice, resolveCurrentDiscount, roundMoney } from '../pricingHelper.js';
 import { extractLinesFromSlipImage, matchLinesAgainstBrand, parseSlipText } from '../slipScanner.js';
@@ -19,52 +19,100 @@ const uploadSlip = multer({
   },
 });
 
+async function incrementSettingCounter(field) {
+  const before = await col('company_settings').findOne({ id: 1 }, { projection: { _id: 0 } });
+  const current = Number(before?.[field] || 1001);
+  await col('company_settings').updateOne({ id: 1 }, { $inc: { [field]: 1 } });
+  return { settings: before || {}, number: current };
+}
+
 // Dashboard KPIs & overview
-router.get('/dashboard', requireAuth, (req, res) => {
+router.get('/dashboard', requireAuth, async (_req, res) => {
   try {
-    const db = getDb();
-    const totalBrands = db.prepare('SELECT COUNT(*) AS c FROM brands WHERE is_active = 1').get().c;
-    const totalUniversalProducts = db.prepare('SELECT COUNT(*) AS c FROM universal_products WHERE is_active = 1').get().c;
-    const totalBrandProducts = db.prepare('SELECT COUNT(*) AS c FROM brand_products WHERE is_active = 1').get().c;
-    const totalCustomers = db.prepare('SELECT COUNT(*) AS c FROM customers WHERE is_active = 1').get().c;
-    const totalQuotations = db.prepare('SELECT COUNT(*) AS c FROM quotations').get().c;
-    const totalInvoices = db.prepare('SELECT COUNT(*) AS c FROM invoices').get().c;
-    const salesTotal = db.prepare('SELECT COALESCE(SUM(grand_total), 0) AS s FROM invoices').get().s;
-    const collectedTotal = db.prepare('SELECT COALESCE(SUM(paid_amount), 0) AS s FROM invoices').get().s;
+    const [
+      totalBrands,
+      totalUniversalProducts,
+      totalBrandProducts,
+      totalCustomers,
+      totalQuotations,
+      totalInvoices,
+      invAll,
+      recentInvoices,
+      priceLists,
+      recentQuots,
+      customers,
+      brands,
+      plItems,
+    ] = await Promise.all([
+      col('brands').countDocuments({ is_active: 1 }),
+      col('universal_products').countDocuments({ is_active: 1 }),
+      col('brand_products').countDocuments({ is_active: 1 }),
+      col('customers').countDocuments({ is_active: 1 }),
+      col('quotations').countDocuments({}),
+      col('invoices').countDocuments({}),
+      col('invoices').find({}, { projection: { _id: 0, grand_total: 1, paid_amount: 1 } }).toArray(),
+      col('invoices').find({}, { projection: { _id: 0 } }).sort({ id: -1 }).limit(8).toArray(),
+      col('price_lists').find({}, { projection: { _id: 0 } }).sort({ import_date: -1, id: -1 }).limit(6).toArray(),
+      col('quotations').find({}, { projection: { _id: 0 } }).sort({ id: -1 }).limit(5).toArray(),
+      col('customers').find({}, { projection: { _id: 0, id: 1, name: 1, company_name: 1 } }).toArray(),
+      col('brands').find({}, { projection: { _id: 0, id: 1, name: 1, code: 1 } }).toArray(),
+      col('price_list_items').find({}, { projection: { _id: 0, price_list_id: 1 } }).toArray(),
+    ]);
 
-    const recentTransactions = db
-      .prepare(
-        `SELECT i.id, i.invoice_number AS ref_no, 'Invoice' AS tx_type, i.invoice_date AS tx_date,
-           i.grand_total AS amount, i.paid_amount, i.payment_status AS status,
-           COALESCE(NULLIF(i.walkin_name, ''), c.company_name, c.name) AS customer_name, b.name AS brand_name
-         FROM invoices i
-         JOIN customers c ON c.id = i.customer_id
-         JOIN brands b ON b.id = i.brand_id
-         ORDER BY i.id DESC LIMIT 8`
-      )
-      .all();
+    const salesTotal = invAll.reduce((sum, i) => sum + Number(i.grand_total || 0), 0);
+    const collectedTotal = invAll.reduce((sum, i) => sum + Number(i.paid_amount || 0), 0);
 
-    const latestPriceLists = db
-      .prepare(
-        `SELECT pl.id, pl.name, pl.effective_date, pl.import_date, pl.source_filename,
-           pl.default_discount_pct_snapshot, b.name AS brand_name, b.code AS brand_code,
-           (SELECT COUNT(*) FROM price_list_items pli WHERE pli.price_list_id = pl.id) AS item_count
-         FROM price_lists pl
-         JOIN brands b ON b.id = pl.brand_id
-         ORDER BY pl.import_date DESC, pl.id DESC LIMIT 6`
-      )
-      .all();
+    const custMap = new Map(customers.map((c) => [c.id, c]));
+    const brandMap = new Map(brands.map((b) => [b.id, b]));
+    const plItemCountMap = new Map();
+    for (const pli of plItems) {
+      plItemCountMap.set(pli.price_list_id, (plItemCountMap.get(pli.price_list_id) || 0) + 1);
+    }
 
-    const recentQuotations = db
-      .prepare(
-        `SELECT q.id, q.quotation_number, q.status, q.grand_total, q.created_at,
-           COALESCE(c.company_name, c.name) AS customer_name, b.name AS brand_name
-         FROM quotations q
-         JOIN customers c ON c.id = q.customer_id
-         JOIN brands b ON b.id = q.brand_id
-         ORDER BY q.id DESC LIMIT 5`
-      )
-      .all();
+    const recentTransactions = recentInvoices.map((i) => {
+      const c = custMap.get(i.customer_id);
+      const b = brandMap.get(i.brand_id);
+      return {
+        id: i.id,
+        ref_no: i.invoice_number,
+        tx_type: 'Invoice',
+        tx_date: i.invoice_date,
+        amount: i.grand_total,
+        paid_amount: i.paid_amount,
+        status: i.payment_status,
+        customer_name: (i.walkin_name && i.walkin_name.trim()) ? i.walkin_name : (c?.company_name || c?.name || ''),
+        brand_name: b?.name || '',
+      };
+    });
+
+    const latestPriceLists = priceLists.map((pl) => {
+      const b = brandMap.get(pl.brand_id);
+      return {
+        id: pl.id,
+        name: pl.name,
+        effective_date: pl.effective_date,
+        import_date: pl.import_date,
+        source_filename: pl.source_filename,
+        default_discount_pct_snapshot: pl.default_discount_pct_snapshot,
+        brand_name: b?.name || '',
+        brand_code: b?.code || '',
+        item_count: plItemCountMap.get(pl.id) || 0,
+      };
+    });
+
+    const recentQuotations = recentQuots.map((q) => {
+      const c = custMap.get(q.customer_id);
+      const b = brandMap.get(q.brand_id);
+      return {
+        id: q.id,
+        quotation_number: q.quotation_number,
+        status: q.status,
+        grand_total: q.grand_total,
+        created_at: q.created_at,
+        customer_name: c?.company_name || c?.name || '',
+        brand_name: b?.name || '',
+      };
+    });
 
     return res.status(200).json({
       kpis: {
@@ -89,12 +137,11 @@ router.get('/dashboard', requireAuth, (req, res) => {
 });
 
 // Effective discount lookup
-router.get('/effective-discount', requireAuth, (req, res) => {
+router.get('/effective-discount', requireAuth, async (req, res) => {
   try {
     const { customer_id, brand_id } = req.query;
     if (!brand_id) return res.status(400).json({ error: 'brand_id is required' });
-    const db = getDb();
-    const resolved = resolveCurrentDiscount(db, customer_id ? Number(customer_id) : null, Number(brand_id));
+    const resolved = await resolveCurrentDiscount(null, customer_id ? Number(customer_id) : null, Number(brand_id));
     return res.status(200).json(resolved);
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to resolve effective discount' });
@@ -103,7 +150,7 @@ router.get('/effective-discount', requireAuth, (req, res) => {
   }
 });
 
-function buildLineItems(db, items, defaultDiscountPct, allowManualOverride) {
+function buildLineItems(items, defaultDiscountPct, allowManualOverride) {
   let subtotalList = 0;
   let grandTotal = 0;
   const computed = [];
@@ -137,10 +184,10 @@ function buildLineItems(db, items, defaultDiscountPct, allowManualOverride) {
 
     computed.push({
       sort_order: i + 1,
-      brand_product_id: it.is_shop_item ? null : (it.brand_product_id || null),
-      universal_product_id: it.is_shop_item ? null : (it.universal_product_id || null),
+      brand_product_id: it.is_shop_item ? null : (it.brand_product_id ? Number(it.brand_product_id) : null),
+      universal_product_id: it.is_shop_item ? null : (it.universal_product_id ? Number(it.universal_product_id) : null),
       is_shop_item: it.is_shop_item ? 1 : 0,
-      shop_item_id: it.is_shop_item ? (it.shop_item_id || null) : null,
+      shop_item_id: it.is_shop_item ? (it.shop_item_id ? Number(it.shop_item_id) : null) : null,
       product_name: it.product_name,
       brand_name: it.is_shop_item ? 'Shop Item' : (it.brand_name || null),
       unit: it.unit || 'Pcs',
@@ -159,48 +206,86 @@ function buildLineItems(db, items, defaultDiscountPct, allowManualOverride) {
   return { computed, subtotalList, totalDiscount, grandTotal };
 }
 
-function resolveWalkinOrSaveCustomer(db, customerId, walkinName, walkinPhone, saveAsCustomer, user) {
+async function resolveWalkinOrSaveCustomer(customerId, walkinName, walkinPhone, saveAsCustomer, user) {
   const cleanName = (walkinName || '').trim();
   const cleanPhone = (walkinPhone || '').trim();
   if (saveAsCustomer && cleanName) {
-    const info = db
-      .prepare('INSERT INTO customers (name, company_name, phone, opening_balance) VALUES (?, ?, ?, 0)')
-      .run(cleanName, '', cleanPhone);
-    logAudit(user, 'CREATE_CUSTOMER', 'customer', info.lastInsertRowid, `Quick-saved customer ${cleanName} during billing`);
-    return { finalCustomerId: info.lastInsertRowid, finalWalkinName: '', finalWalkinPhone: '' };
+    const { id: newId } = await insertDoc('customers', {
+      name: cleanName,
+      company_name: '',
+      phone: cleanPhone,
+      email: '',
+      address: '',
+      city: '',
+      opening_balance: 0,
+      notes: '',
+      is_active: 1,
+      created_at: nowSqlDate(),
+    });
+    await logAudit(user, 'CREATE_CUSTOMER', 'customer', newId, `Quick-saved customer ${cleanName} during billing`);
+    return { finalCustomerId: newId, finalWalkinName: '', finalWalkinPhone: '' };
   }
-  return { finalCustomerId: customerId, finalWalkinName: cleanName, finalWalkinPhone: cleanPhone };
+  return { finalCustomerId: Number(customerId), finalWalkinName: cleanName, finalWalkinPhone: cleanPhone };
 }
 
 // ==================== QUOTATIONS ====================
-router.get('/quotations', requireAuth, (req, res) => {
+router.get('/quotations', requireAuth, async (req, res) => {
   try {
-    const db = getDb();
     const q = (req.query.q || '').trim().toLowerCase();
     const status = req.query.status;
-    let sql = `
-      SELECT q.*, COALESCE(NULLIF(q.walkin_name, ''), c.company_name, c.name) AS customer_name, c.name AS contact_name,
-        b.name AS brand_name, b.code AS brand_code, pl.name AS price_list_name, pl.effective_date,
-        u.full_name AS created_by_name,
-        (SELECT COUNT(*) FROM quotation_items qi WHERE qi.quotation_id = q.id) AS item_count
-      FROM quotations q
-      JOIN customers c ON c.id = q.customer_id
-      JOIN brands b ON b.id = q.brand_id
-      JOIN price_lists pl ON pl.id = q.price_list_id
-      LEFT JOIN users u ON u.id = q.created_by
-      WHERE 1=1
-    `;
-    const params = [];
-    if (status) {
-      sql += ' AND q.status = ?';
-      params.push(status);
+    const filter = status ? { status } : {};
+
+    const [quots, customers, brands, priceLists, users, qItems] = await Promise.all([
+      col('quotations').find(filter, { projection: { _id: 0 } }).sort({ id: -1 }).toArray(),
+      col('customers').find({}, { projection: { _id: 0, id: 1, name: 1, company_name: 1 } }).toArray(),
+      col('brands').find({}, { projection: { _id: 0, id: 1, name: 1, code: 1 } }).toArray(),
+      col('price_lists').find({}, { projection: { _id: 0, id: 1, name: 1, effective_date: 1 } }).toArray(),
+      col('users').find({}, { projection: { _id: 0, id: 1, full_name: 1 } }).toArray(),
+      col('quotation_items').find({}, { projection: { _id: 0, quotation_id: 1 } }).toArray(),
+    ]);
+
+    const custMap = new Map(customers.map((c) => [c.id, c]));
+    const brandMap = new Map(brands.map((b) => [b.id, b]));
+    const plMap = new Map(priceLists.map((p) => [p.id, p]));
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    const countMap = new Map();
+    for (const qi of qItems) {
+      countMap.set(qi.quotation_id, (countMap.get(qi.quotation_id) || 0) + 1);
     }
+
+    let rows = quots.map((row) => {
+      const c = custMap.get(row.customer_id);
+      const b = brandMap.get(row.brand_id);
+      const pl = plMap.get(row.price_list_id);
+      const u = row.created_by ? userMap.get(row.created_by) : null;
+      return {
+        ...row,
+        customer_name: (row.walkin_name && row.walkin_name.trim()) ? row.walkin_name : (c?.company_name || c?.name || ''),
+        contact_name: c?.name || '',
+        brand_name: b?.name || '',
+        brand_code: b?.code || '',
+        price_list_name: pl?.name || '',
+        effective_date: pl?.effective_date || '',
+        created_by_name: u?.full_name || null,
+        item_count: countMap.get(row.id) || 0,
+        _cust_raw_name: c?.name || '',
+        _cust_raw_comp: c?.company_name || '',
+      };
+    });
+
     if (q) {
-      sql += ' AND (LOWER(q.quotation_number) LIKE ? OR LOWER(COALESCE(q.walkin_name, "")) LIKE ? OR LOWER(c.name) LIKE ? OR LOWER(COALESCE(c.company_name, "")) LIKE ? OR LOWER(b.name) LIKE ?)';
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+      rows = rows.filter(
+        (r) =>
+          (r.quotation_number || '').toLowerCase().includes(q) ||
+          (r.walkin_name || '').toLowerCase().includes(q) ||
+          r._cust_raw_name.toLowerCase().includes(q) ||
+          r._cust_raw_comp.toLowerCase().includes(q) ||
+          r.brand_name.toLowerCase().includes(q)
+      );
     }
-    sql += ' ORDER BY q.id DESC';
-    return res.status(200).json({ quotations: db.prepare(sql).all(...params) });
+
+    const sanitized = rows.map(({ _cust_raw_name, _cust_raw_comp, ...rest }) => rest);
+    return res.status(200).json({ quotations: sanitized });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to load quotations' });
   } finally {
@@ -208,39 +293,55 @@ router.get('/quotations', requireAuth, (req, res) => {
   }
 });
 
-router.get('/quotations/:id', requireAuth, (req, res) => {
+router.get('/quotations/:id', requireAuth, async (req, res) => {
   try {
-    const { id } = req.params;
-    const db = getDb();
-    const quotation = db
-      .prepare(
-        `SELECT q.*,
-           COALESCE(NULLIF(q.walkin_name, ''), c.name) AS customer_name,
-           CASE WHEN NULLIF(q.walkin_name, '') IS NOT NULL THEN '' ELSE c.company_name END AS customer_company,
-           COALESCE(NULLIF(q.walkin_phone, ''), c.phone) AS customer_phone,
-           CASE WHEN NULLIF(q.walkin_name, '') IS NOT NULL THEN '' ELSE c.address END AS customer_address,
-           CASE WHEN NULLIF(q.walkin_name, '') IS NOT NULL THEN '' ELSE c.city END AS customer_city,
-           c.email AS customer_email,
-           b.name AS brand_name, b.code AS brand_code, pl.name AS price_list_name, pl.effective_date
-         FROM quotations q
-         JOIN customers c ON c.id = q.customer_id
-         JOIN brands b ON b.id = q.brand_id
-         JOIN price_lists pl ON pl.id = q.price_list_id
-         WHERE q.id = ?`
-      )
-      .get(id);
-    if (!quotation) return res.status(404).json({ error: 'Quotation not found' });
+    const id = Number(req.params.id);
+    const raw = await col('quotations').findOne({ id }, { projection: { _id: 0 } });
+    if (!raw) return res.status(404).json({ error: 'Quotation not found' });
 
-    const items = db
-      .prepare(
-        `SELECT qi.*, bp.brand_sku, up.upc, up.name AS universal_name, up.size AS upc_size, up.angle_or_spec AS upc_spec
-         FROM quotation_items qi
-         LEFT JOIN brand_products bp ON bp.id = qi.brand_product_id
-         LEFT JOIN universal_products up ON up.id = qi.universal_product_id
-         WHERE qi.quotation_id = ?
-         ORDER BY qi.sort_order, qi.id`
-      )
-      .all(id);
+    const [c, b, pl, rawItems] = await Promise.all([
+      col('customers').findOne({ id: raw.customer_id }, { projection: { _id: 0 } }),
+      col('brands').findOne({ id: raw.brand_id }, { projection: { _id: 0 } }),
+      col('price_lists').findOne({ id: raw.price_list_id }, { projection: { _id: 0 } }),
+      col('quotation_items').find({ quotation_id: id }, { projection: { _id: 0 } }).sort({ sort_order: 1, id: 1 }).toArray(),
+    ]);
+
+    const hasWalkin = Boolean(raw.walkin_name && raw.walkin_name.trim());
+    const quotation = {
+      ...raw,
+      customer_name: hasWalkin ? raw.walkin_name : (c?.name || ''),
+      customer_company: hasWalkin ? '' : (c?.company_name || ''),
+      customer_phone: (raw.walkin_phone && raw.walkin_phone.trim()) ? raw.walkin_phone : (c?.phone || ''),
+      customer_address: hasWalkin ? '' : (c?.address || ''),
+      customer_city: hasWalkin ? '' : (c?.city || ''),
+      customer_email: c?.email || '',
+      brand_name: b?.name || '',
+      brand_code: b?.code || '',
+      price_list_name: pl?.name || '',
+      effective_date: pl?.effective_date || '',
+    };
+
+    const bpIds = [...new Set(rawItems.map((i) => i.brand_product_id).filter(Boolean))];
+    const upcIds = [...new Set(rawItems.map((i) => i.universal_product_id).filter(Boolean))];
+    const [bps, upcs] = await Promise.all([
+      bpIds.length ? col('brand_products').find({ id: { $in: bpIds } }, { projection: { _id: 0, id: 1, brand_sku: 1 } }).toArray() : [],
+      upcIds.length ? col('universal_products').find({ id: { $in: upcIds } }, { projection: { _id: 0, id: 1, upc: 1, name: 1, size: 1, angle_or_spec: 1 } }).toArray() : [],
+    ]);
+    const bpMap = new Map(bps.map((x) => [x.id, x]));
+    const upcMap = new Map(upcs.map((x) => [x.id, x]));
+
+    const items = rawItems.map((qi) => {
+      const bp = qi.brand_product_id ? bpMap.get(qi.brand_product_id) : null;
+      const up = qi.universal_product_id ? upcMap.get(qi.universal_product_id) : null;
+      return {
+        ...qi,
+        brand_sku: bp?.brand_sku || null,
+        upc: up?.upc || null,
+        universal_name: up?.name || null,
+        upc_size: up?.size || null,
+        upc_spec: up?.angle_or_spec || null,
+      };
+    });
 
     return res.status(200).json({ quotation, items });
   } catch (err) {
@@ -250,9 +351,7 @@ router.get('/quotations/:id', requireAuth, (req, res) => {
   }
 });
 
-router.post('/quotations', requireAuth, requirePermission('manage_quotations'), (req, res) => {
-  const db = getDb();
-  let inTx = false;
+router.post('/quotations', requireAuth, requirePermission('manage_quotations'), async (req, res) => {
   try {
     const {
       customer_id,
@@ -272,16 +371,16 @@ router.post('/quotations', requireAuth, requirePermission('manage_quotations'), 
       return res.status(400).json({ error: 'Customer, brand, price list, and at least one item are required' });
     }
 
-    const settings = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
+    const settings = (await col('company_settings').findOne({ id: 1 }, { projection: { _id: 0 } })) || {};
     const allowOverride = hasPermission(req.user, 'override_prices') || settings.allow_operator_price_override === 1;
 
-    const resolved = resolveCurrentDiscount(db, Number(customer_id), Number(brand_id));
+    const resolved = await resolveCurrentDiscount(null, Number(customer_id), Number(brand_id));
     const rawDisc = applied_discount_pct !== undefined && applied_discount_pct !== null && applied_discount_pct !== '' ? Number(applied_discount_pct) : null;
     const discPct = rawDisc !== null && !Number.isNaN(rawDisc) && rawDisc >= 0 && rawDisc <= 100 ? rawDisc : resolved.discount_pct;
 
     let built;
     try {
-      built = buildLineItems(db, items, discPct, allowOverride);
+      built = buildLineItems(items, discPct, allowOverride);
     } catch (err) {
       return res.status(403).json({ error: err.message });
     }
@@ -290,181 +389,110 @@ router.post('/quotations', requireAuth, requirePermission('manage_quotations'), 
       return res.status(400).json({ error: 'Quotation must have at least one item with quantity > 0' });
     }
 
-    db.exec('BEGIN');
-    inTx = true;
-    const custResolved = resolveWalkinOrSaveCustomer(db, customer_id, walkin_name, walkin_phone, save_as_customer, req.user);
-    const qNum = `${settings.quotation_prefix || 'QTN'}-${settings.next_quotation_number}`;
-    db.prepare('UPDATE company_settings SET next_quotation_number = next_quotation_number + 1 WHERE id = 1').run();
+    const custResolved = await resolveWalkinOrSaveCustomer(customer_id, walkin_name, walkin_phone, save_as_customer, req.user);
+    const { number: seqNum } = await incrementSettingCounter('next_quotation_number');
+    const qNum = `${settings.quotation_prefix || 'QTN'}-${seqNum}`;
+    const now = nowSqlDate();
 
-    const info = db
-      .prepare(
-        `INSERT INTO quotations (
-          quotation_number, customer_id, brand_id, price_list_id, status, applied_discount_pct,
-          subtotal_list_amount, total_discount_amount, grand_total, notes, valid_until, source_quotation_id, walkin_name, walkin_phone, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        qNum,
-        custResolved.finalCustomerId,
-        brand_id,
-        price_list_id,
-        status || 'Draft',
-        discPct,
-        built.subtotalList,
-        built.totalDiscount,
-        built.grandTotal,
-        notes || '',
-        valid_until || '',
-        source_quotation_id || null,
-        custResolved.finalWalkinName,
-        custResolved.finalWalkinPhone,
-        req.user.id
-      );
+    const { id: qId } = await insertDoc('quotations', {
+      quotation_number: qNum,
+      customer_id: custResolved.finalCustomerId,
+      brand_id: Number(brand_id),
+      price_list_id: Number(price_list_id),
+      status: status || 'Draft',
+      applied_discount_pct: discPct,
+      subtotal_list_amount: built.subtotalList,
+      total_discount_amount: built.totalDiscount,
+      grand_total: built.grandTotal,
+      notes: notes || '',
+      valid_until: valid_until || '',
+      source_quotation_id: source_quotation_id ? Number(source_quotation_id) : null,
+      walkin_name: custResolved.finalWalkinName,
+      walkin_phone: custResolved.finalWalkinPhone,
+      created_by: req.user.id,
+      created_at: now,
+      updated_at: now,
+    });
 
-    const qId = info.lastInsertRowid;
-    const insItem = db.prepare(
-      `INSERT INTO quotation_items (
-        quotation_id, sort_order, brand_product_id, universal_product_id, is_shop_item, shop_item_id, product_name, brand_name, unit,
-        quantity, list_price, discount_pct, discounted_unit_price, line_total, is_manual_price, resolution_type, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    await insertManyDocs(
+      'quotation_items',
+      built.computed.map((c) => ({ quotation_id: qId, ...c }))
     );
-    for (const c of built.computed) {
-      insItem.run(
-        qId,
-        c.sort_order,
-        c.brand_product_id,
-        c.universal_product_id,
-        c.is_shop_item,
-        c.shop_item_id,
-        c.product_name,
-        c.brand_name,
-        c.unit,
-        c.quantity,
-        c.list_price,
-        c.discount_pct,
-        c.discounted_unit_price,
-        c.line_total,
-        c.is_manual_price,
-        c.resolution_type,
-        c.notes
-      );
-    }
 
-    logAudit(req.user, 'CREATE_QUOTATION', 'quotation', qId, `Created quotation ${qNum} (Total: ${built.grandTotal})`);
-    db.exec('COMMIT');
-    inTx = false;
+    await logAudit(req.user, 'CREATE_QUOTATION', 'quotation', qId, `Created quotation ${qNum} (Total: ${built.grandTotal})`);
     return res.status(201).json({ id: qId, quotation_number: qNum, grand_total: built.grandTotal });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to create quotation' });
   } finally {
     // Create quotation finalized
   }
 });
 
-router.put('/quotations/:id', requireAuth, requirePermission('manage_quotations'), (req, res) => {
-  const { id } = req.params;
+router.put('/quotations/:id', requireAuth, requirePermission('manage_quotations'), async (req, res) => {
+  const id = Number(req.params.id);
   const { customer_id, brand_id, price_list_id, status, notes, valid_until, items, applied_discount_pct, walkin_name, walkin_phone } =
     req.body || {};
-  const db = getDb();
-  let inTx = false;
   try {
-    const existing = db.prepare('SELECT * FROM quotations WHERE id = ?').get(id);
+    const existing = await col('quotations').findOne({ id }, { projection: { _id: 0 } });
     if (!existing) return res.status(404).json({ error: 'Quotation not found' });
 
-    const settings = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
+    const settings = (await col('company_settings').findOne({ id: 1 }, { projection: { _id: 0 } })) || {};
     const allowOverride = hasPermission(req.user, 'override_prices') || settings.allow_operator_price_override === 1;
 
-    const targetCustomer = customer_id ?? existing.customer_id;
-    const targetBrand = brand_id ?? existing.brand_id;
-    const targetPL = price_list_id ?? existing.price_list_id;
+    const targetCustomer = customer_id !== undefined ? Number(customer_id) : existing.customer_id;
+    const targetBrand = brand_id !== undefined ? Number(brand_id) : existing.brand_id;
+    const targetPL = price_list_id !== undefined ? Number(price_list_id) : existing.price_list_id;
 
-    const resolved = resolveCurrentDiscount(db, Number(targetCustomer), Number(targetBrand));
+    const resolved = await resolveCurrentDiscount(null, Number(targetCustomer), Number(targetBrand));
     const rawDisc = applied_discount_pct !== undefined && applied_discount_pct !== null && applied_discount_pct !== '' ? Number(applied_discount_pct) : null;
     const discPct =
       rawDisc !== null && !Number.isNaN(rawDisc) && rawDisc >= 0 && rawDisc <= 100
         ? rawDisc
         : existing.applied_discount_pct ?? resolved.discount_pct;
 
-    db.exec('BEGIN');
-    inTx = true;
     if (Array.isArray(items) && items.length > 0) {
-      const built = buildLineItems(db, items, discPct, allowOverride);
-      db.prepare('DELETE FROM quotation_items WHERE quotation_id = ?').run(id);
-      const insItem = db.prepare(
-        `INSERT INTO quotation_items (
-          quotation_id, sort_order, brand_product_id, universal_product_id, is_shop_item, shop_item_id, product_name, brand_name, unit,
-          quantity, list_price, discount_pct, discounted_unit_price, line_total, is_manual_price, resolution_type, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      const built = buildLineItems(items, discPct, allowOverride);
+      await deleteDocs('quotation_items', { quotation_id: id });
+      await insertManyDocs(
+        'quotation_items',
+        built.computed.map((c) => ({ quotation_id: id, ...c }))
       );
-      for (const c of built.computed) {
-        insItem.run(
-          id,
-          c.sort_order,
-          c.brand_product_id,
-          c.universal_product_id,
-          c.is_shop_item,
-          c.shop_item_id,
-          c.product_name,
-          c.brand_name,
-          c.unit,
-          c.quantity,
-          c.list_price,
-          c.discount_pct,
-          c.discounted_unit_price,
-          c.line_total,
-          c.is_manual_price,
-          c.resolution_type,
-          c.notes
-        );
-      }
 
-      db.prepare(
-        `UPDATE quotations SET customer_id = ?, brand_id = ?, price_list_id = ?, status = ?, applied_discount_pct = ?,
-          subtotal_list_amount = ?, total_discount_amount = ?, grand_total = ?, notes = ?, valid_until = ?,
-          walkin_name = ?, walkin_phone = ?, updated_at = datetime('now')
-         WHERE id = ?`
-      ).run(
-        targetCustomer,
-        targetBrand,
-        targetPL,
-        status || existing.status,
-        discPct,
-        built.subtotalList,
-        built.totalDiscount,
-        built.grandTotal,
-        notes !== undefined ? notes : existing.notes,
-        valid_until !== undefined ? valid_until : existing.valid_until,
-        walkin_name !== undefined ? walkin_name : existing.walkin_name,
-        walkin_phone !== undefined ? walkin_phone : existing.walkin_phone,
-        id
+      await updateDoc(
+        'quotations',
+        { id },
+        {
+          customer_id: targetCustomer,
+          brand_id: targetBrand,
+          price_list_id: targetPL,
+          status: status || existing.status,
+          applied_discount_pct: discPct,
+          subtotal_list_amount: built.subtotalList,
+          total_discount_amount: built.totalDiscount,
+          grand_total: built.grandTotal,
+          notes: notes !== undefined ? notes : existing.notes,
+          valid_until: valid_until !== undefined ? valid_until : existing.valid_until,
+          walkin_name: walkin_name !== undefined ? walkin_name : existing.walkin_name,
+          walkin_phone: walkin_phone !== undefined ? walkin_phone : existing.walkin_phone,
+          updated_at: nowSqlDate(),
+        }
       );
     } else {
-      db.prepare(`UPDATE quotations SET status = ?, notes = ?, valid_until = ?, updated_at = datetime('now') WHERE id = ?`).run(
-        status || existing.status,
-        notes !== undefined ? notes : existing.notes,
-        valid_until !== undefined ? valid_until : existing.valid_until,
-        id
+      await updateDoc(
+        'quotations',
+        { id },
+        {
+          status: status || existing.status,
+          notes: notes !== undefined ? notes : existing.notes,
+          valid_until: valid_until !== undefined ? valid_until : existing.valid_until,
+          updated_at: nowSqlDate(),
+        }
       );
     }
-    logAudit(req.user, 'UPDATE_QUOTATION', 'quotation', id, `Updated quotation ${existing.quotation_number}`);
-    db.exec('COMMIT');
-    inTx = false;
+
+    await logAudit(req.user, 'UPDATE_QUOTATION', 'quotation', id, `Updated quotation ${existing.quotation_number}`);
     return res.status(200).json({ ok: true });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(400).json({ error: err?.message || 'Failed to update quotation' });
   } finally {
     // Update quotation finalized
@@ -472,111 +500,88 @@ router.put('/quotations/:id', requireAuth, requirePermission('manage_quotations'
 });
 
 // Convert quotation into an invoice
-router.post('/quotations/:id/convert-to-invoice', requireAuth, requirePermission('create_invoices'), (req, res) => {
-  const { id } = req.params;
+router.post('/quotations/:id/convert-to-invoice', requireAuth, requirePermission('create_invoices'), async (req, res) => {
+  const id = Number(req.params.id);
   const { paid_amount, payment_method, invoice_date, due_date, notes } = req.body || {};
-  const db = getDb();
-  let inTx = false;
   try {
-    const quotation = db.prepare('SELECT * FROM quotations WHERE id = ?').get(id);
+    const quotation = await col('quotations').findOne({ id }, { projection: { _id: 0 } });
     if (!quotation) return res.status(404).json({ error: 'Quotation not found' });
 
-    const qItems = db
-      .prepare("SELECT * FROM quotation_items WHERE quotation_id = ? AND resolution_type != 'excluded' ORDER BY sort_order, id")
-      .all(id);
+    const qItems = await col('quotation_items')
+      .find({ quotation_id: id, resolution_type: { $ne: 'excluded' } }, { projection: { _id: 0 } })
+      .sort({ sort_order: 1, id: 1 })
+      .toArray();
     if (qItems.length === 0) return res.status(400).json({ error: 'Quotation has no billable items' });
 
-    const settings = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
     const paid = roundMoney(paid_amount || 0);
     const payStatus = paid >= quotation.grand_total - 0.01 ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid';
 
-    db.exec('BEGIN');
-    inTx = true;
-    const invNum = `${settings.invoice_prefix || 'INV'}-${settings.next_invoice_number}`;
-    db.prepare('UPDATE company_settings SET next_invoice_number = next_invoice_number + 1 WHERE id = 1').run();
+    const { settings, number: seqNum } = await incrementSettingCounter('next_invoice_number');
+    const invNum = `${settings.invoice_prefix || 'INV'}-${seqNum}`;
+    const invDate = invoice_date || todayDate();
 
-    const invInfo = db
-      .prepare(
-        `INSERT INTO invoices (
-          invoice_number, quotation_id, customer_id, brand_id, price_list_id, applied_discount_pct,
-          subtotal_list_amount, total_discount_amount, grand_total, paid_amount, payment_status,
-          notes, invoice_date, due_date, walkin_name, walkin_phone, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        invNum,
-        id,
-        quotation.customer_id,
-        quotation.brand_id,
-        quotation.price_list_id,
-        quotation.applied_discount_pct,
-        quotation.subtotal_list_amount,
-        quotation.total_discount_amount,
-        quotation.grand_total,
-        paid,
-        payStatus,
-        notes !== undefined ? notes : quotation.notes,
-        invoice_date || new Date().toISOString().slice(0, 10),
-        due_date || '',
-        quotation.walkin_name || '',
-        quotation.walkin_phone || '',
-        req.user.id
-      );
-
-    const invId = invInfo.lastInsertRowid;
-    const insII = db.prepare(
-      `INSERT INTO invoice_items (
-        invoice_id, sort_order, brand_product_id, universal_product_id, is_shop_item, shop_item_id, product_name, unit,
-        quantity, list_price, discount_pct, discounted_unit_price, line_total, is_manual_price
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    qItems.forEach((qi, idx) => {
-      insII.run(
-        invId,
-        idx + 1,
-        qi.brand_product_id,
-        qi.universal_product_id,
-        qi.is_shop_item || 0,
-        qi.shop_item_id || null,
-        qi.product_name,
-        qi.unit,
-        qi.quantity,
-        qi.list_price,
-        qi.discount_pct,
-        qi.discounted_unit_price,
-        qi.line_total,
-        qi.is_manual_price
-      );
+    const { id: invId } = await insertDoc('invoices', {
+      invoice_number: invNum,
+      quotation_id: id,
+      customer_id: quotation.customer_id,
+      brand_id: quotation.brand_id,
+      price_list_id: quotation.price_list_id,
+      applied_discount_pct: quotation.applied_discount_pct,
+      subtotal_list_amount: quotation.subtotal_list_amount,
+      total_discount_amount: quotation.total_discount_amount,
+      grand_total: quotation.grand_total,
+      paid_amount: paid,
+      payment_status: payStatus,
+      notes: notes !== undefined ? notes : quotation.notes,
+      invoice_date: invDate,
+      due_date: due_date || '',
+      walkin_name: quotation.walkin_name || '',
+      walkin_phone: quotation.walkin_phone || '',
+      plumber_id: null,
+      referral_code: null,
+      eligible_sales_amount: null,
+      referral_verified: 0,
+      created_by: req.user.id,
+      created_at: nowSqlDate(),
     });
 
+    await insertManyDocs(
+      'invoice_items',
+      qItems.map((qi, idx) => ({
+        invoice_id: invId,
+        sort_order: idx + 1,
+        brand_product_id: qi.brand_product_id || null,
+        universal_product_id: qi.universal_product_id || null,
+        is_shop_item: qi.is_shop_item || 0,
+        shop_item_id: qi.shop_item_id || null,
+        product_name: qi.product_name,
+        unit: qi.unit || 'Pcs',
+        quantity: qi.quantity,
+        list_price: qi.list_price,
+        discount_pct: qi.discount_pct,
+        discounted_unit_price: qi.discounted_unit_price,
+        line_total: qi.line_total,
+        is_manual_price: qi.is_manual_price || 0,
+      }))
+    );
+
     if (paid > 0) {
-      db.prepare(
-        `INSERT INTO payments (customer_id, invoice_id, amount, payment_date, method, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        quotation.customer_id,
-        invId,
-        paid,
-        invoice_date || new Date().toISOString().slice(0, 10),
-        payment_method || 'Cash',
-        `Initial payment on ${invNum} (from ${quotation.quotation_number})`,
-        req.user.id
-      );
+      await insertDoc('payments', {
+        customer_id: quotation.customer_id,
+        invoice_id: invId,
+        amount: paid,
+        payment_date: invDate,
+        method: payment_method || 'Cash',
+        notes: `Initial payment on ${invNum} (from ${quotation.quotation_number})`,
+        created_by: req.user.id,
+        created_at: nowSqlDate(),
+      });
     }
 
-    db.prepare("UPDATE quotations SET status = 'Converted', updated_at = datetime('now') WHERE id = ?").run(id);
-    logAudit(req.user, 'CONVERT_QUOTATION_TO_INVOICE', 'invoice', invId, `Converted ${quotation.quotation_number} to Invoice ${invNum}`);
-    db.exec('COMMIT');
-    inTx = false;
+    await updateDoc('quotations', { id }, { status: 'Converted', updated_at: nowSqlDate() });
+    await logAudit(req.user, 'CONVERT_QUOTATION_TO_INVOICE', 'invoice', invId, `Converted ${quotation.quotation_number} to Invoice ${invNum}`);
     return res.status(201).json({ id: invId, invoice_number: invNum });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to convert quotation to invoice' });
   } finally {
     // Convert quotation finalized
@@ -584,35 +589,66 @@ router.post('/quotations/:id/convert-to-invoice', requireAuth, requirePermission
 });
 
 // ==================== INVOICES ====================
-router.get('/invoices', requireAuth, (req, res) => {
+router.get('/invoices', requireAuth, async (req, res) => {
   try {
-    const db = getDb();
     const q = (req.query.q || '').trim().toLowerCase();
     const paymentStatus = req.query.payment_status;
-    let sql = `
-      SELECT i.*, COALESCE(NULLIF(i.walkin_name, ''), c.company_name, c.name) AS customer_name, c.name AS contact_name,
-        b.name AS brand_name, pl.name AS price_list_name, u.full_name AS created_by_name,
-        p.plumber_code, p.full_name AS plumber_name,
-        (SELECT COUNT(*) FROM invoice_items ii WHERE ii.invoice_id = i.id) AS item_count
-      FROM invoices i
-      JOIN customers c ON c.id = i.customer_id
-      JOIN brands b ON b.id = i.brand_id
-      JOIN price_lists pl ON pl.id = i.price_list_id
-      LEFT JOIN users u ON u.id = i.created_by
-      LEFT JOIN plumbers p ON p.id = i.plumber_id
-      WHERE 1=1
-    `;
-    const params = [];
-    if (paymentStatus) {
-      sql += ' AND i.payment_status = ?';
-      params.push(paymentStatus);
+    const filter = paymentStatus ? { payment_status: paymentStatus } : {};
+
+    const [invs, customers, brands, priceLists, users, plumbers, invItems] = await Promise.all([
+      col('invoices').find(filter, { projection: { _id: 0 } }).sort({ id: -1 }).toArray(),
+      col('customers').find({}, { projection: { _id: 0, id: 1, name: 1, company_name: 1 } }).toArray(),
+      col('brands').find({}, { projection: { _id: 0, id: 1, name: 1 } }).toArray(),
+      col('price_lists').find({}, { projection: { _id: 0, id: 1, name: 1 } }).toArray(),
+      col('users').find({}, { projection: { _id: 0, id: 1, full_name: 1 } }).toArray(),
+      col('plumbers').find({}, { projection: { _id: 0, id: 1, plumber_code: 1, full_name: 1 } }).toArray(),
+      col('invoice_items').find({}, { projection: { _id: 0, invoice_id: 1 } }).toArray(),
+    ]);
+
+    const custMap = new Map(customers.map((c) => [c.id, c]));
+    const brandMap = new Map(brands.map((b) => [b.id, b]));
+    const plMap = new Map(priceLists.map((p) => [p.id, p]));
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    const plumberMap = new Map(plumbers.map((p) => [p.id, p]));
+    const countMap = new Map();
+    for (const ii of invItems) {
+      countMap.set(ii.invoice_id, (countMap.get(ii.invoice_id) || 0) + 1);
     }
+
+    let rows = invs.map((i) => {
+      const c = custMap.get(i.customer_id);
+      const b = brandMap.get(i.brand_id);
+      const pl = plMap.get(i.price_list_id);
+      const u = i.created_by ? userMap.get(i.created_by) : null;
+      const p = i.plumber_id ? plumberMap.get(i.plumber_id) : null;
+      return {
+        ...i,
+        customer_name: (i.walkin_name && i.walkin_name.trim()) ? i.walkin_name : (c?.company_name || c?.name || ''),
+        contact_name: c?.name || '',
+        brand_name: b?.name || '',
+        price_list_name: pl?.name || '',
+        created_by_name: u?.full_name || null,
+        plumber_code: p?.plumber_code || null,
+        plumber_name: p?.full_name || null,
+        item_count: countMap.get(i.id) || 0,
+        _cust_raw_name: c?.name || '',
+        _cust_raw_comp: c?.company_name || '',
+      };
+    });
+
     if (q) {
-      sql += ' AND (LOWER(i.invoice_number) LIKE ? OR LOWER(COALESCE(i.walkin_name, "")) LIKE ? OR LOWER(c.name) LIKE ? OR LOWER(COALESCE(c.company_name, "")) LIKE ? OR LOWER(b.name) LIKE ?)';
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+      rows = rows.filter(
+        (r) =>
+          (r.invoice_number || '').toLowerCase().includes(q) ||
+          (r.walkin_name || '').toLowerCase().includes(q) ||
+          r._cust_raw_name.toLowerCase().includes(q) ||
+          r._cust_raw_comp.toLowerCase().includes(q) ||
+          r.brand_name.toLowerCase().includes(q)
+      );
     }
-    sql += ' ORDER BY i.id DESC';
-    return res.status(200).json({ invoices: db.prepare(sql).all(...params) });
+
+    const sanitized = rows.map(({ _cust_raw_name, _cust_raw_comp, ...rest }) => rest);
+    return res.status(200).json({ invoices: sanitized });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to load invoices' });
   } finally {
@@ -620,34 +656,45 @@ router.get('/invoices', requireAuth, (req, res) => {
   }
 });
 
-router.get('/invoices/:id', requireAuth, (req, res) => {
+router.get('/invoices/:id', requireAuth, async (req, res) => {
   try {
-    const { id } = req.params;
-    const db = getDb();
-    const invoice = db
-      .prepare(
-        `SELECT i.*, c.name AS customer_name, c.company_name AS customer_company, c.phone AS customer_phone,
-           c.address AS customer_address, c.city AS customer_city, c.email AS customer_email,
-           b.name AS brand_name, pl.name AS price_list_name
-         FROM invoices i
-         JOIN customers c ON c.id = i.customer_id
-         JOIN brands b ON b.id = i.brand_id
-         JOIN price_lists pl ON pl.id = i.price_list_id
-         WHERE i.id = ?`
-      )
-      .get(id);
-    if (!invoice) return res.status(404).json({ error: 'Invoice not found' });
+    const id = Number(req.params.id);
+    const raw = await col('invoices').findOne({ id }, { projection: { _id: 0 } });
+    if (!raw) return res.status(404).json({ error: 'Invoice not found' });
 
-    const items = db
-      .prepare(
-        `SELECT ii.*, bp.brand_sku, up.upc
-         FROM invoice_items ii
-         LEFT JOIN brand_products bp ON bp.id = ii.brand_product_id
-         LEFT JOIN universal_products up ON up.id = ii.universal_product_id
-         WHERE ii.invoice_id = ?
-         ORDER BY ii.sort_order, ii.id`
-      )
-      .all(id);
+    const [c, b, pl, rawItems] = await Promise.all([
+      col('customers').findOne({ id: raw.customer_id }, { projection: { _id: 0 } }),
+      col('brands').findOne({ id: raw.brand_id }, { projection: { _id: 0 } }),
+      col('price_lists').findOne({ id: raw.price_list_id }, { projection: { _id: 0 } }),
+      col('invoice_items').find({ invoice_id: id }, { projection: { _id: 0 } }).sort({ sort_order: 1, id: 1 }).toArray(),
+    ]);
+
+    const invoice = {
+      ...raw,
+      customer_name: c?.name || '',
+      customer_company: c?.company_name || '',
+      customer_phone: c?.phone || '',
+      customer_address: c?.address || '',
+      customer_city: c?.city || '',
+      customer_email: c?.email || '',
+      brand_name: b?.name || '',
+      price_list_name: pl?.name || '',
+    };
+
+    const bpIds = [...new Set(rawItems.map((i) => i.brand_product_id).filter(Boolean))];
+    const upcIds = [...new Set(rawItems.map((i) => i.universal_product_id).filter(Boolean))];
+    const [bps, upcs] = await Promise.all([
+      bpIds.length ? col('brand_products').find({ id: { $in: bpIds } }, { projection: { _id: 0, id: 1, brand_sku: 1 } }).toArray() : [],
+      upcIds.length ? col('universal_products').find({ id: { $in: upcIds } }, { projection: { _id: 0, id: 1, upc: 1 } }).toArray() : [],
+    ]);
+    const bpMap = new Map(bps.map((x) => [x.id, x]));
+    const upcMap = new Map(upcs.map((x) => [x.id, x]));
+
+    const items = rawItems.map((ii) => ({
+      ...ii,
+      brand_sku: ii.brand_product_id ? bpMap.get(ii.brand_product_id)?.brand_sku || null : null,
+      upc: ii.universal_product_id ? upcMap.get(ii.universal_product_id)?.upc || null : null,
+    }));
 
     return res.status(200).json({ invoice, items });
   } catch (err) {
@@ -658,36 +705,47 @@ router.get('/invoices/:id', requireAuth, (req, res) => {
 });
 
 // Strict customer-facing print payload: NEVER returns discount_pct, discount_amount, or list_price!
-router.get('/invoices/:id/print-data', requireAuth, (req, res) => {
+router.get('/invoices/:id/print-data', requireAuth, async (req, res) => {
   try {
-    const { id } = req.params;
-    const db = getDb();
-    const inv = db
-      .prepare(
-        `SELECT i.id, i.invoice_number, i.invoice_date, i.due_date, i.grand_total, i.paid_amount, i.payment_status, i.notes,
-           COALESCE(NULLIF(i.walkin_name, ''), c.name) AS customer_name,
-           CASE WHEN NULLIF(i.walkin_name, '') IS NOT NULL THEN '' ELSE c.company_name END AS customer_company,
-           COALESCE(NULLIF(i.walkin_phone, ''), c.phone) AS customer_phone,
-           CASE WHEN NULLIF(i.walkin_name, '') IS NOT NULL THEN '' ELSE c.address END AS customer_address,
-           CASE WHEN NULLIF(i.walkin_name, '') IS NOT NULL THEN '' ELSE c.city END AS customer_city,
-           b.name AS brand_name
-         FROM invoices i
-         JOIN customers c ON c.id = i.customer_id
-         JOIN brands b ON b.id = i.brand_id
-         WHERE i.id = ?`
-      )
-      .get(id);
-    if (!inv) return res.status(404).json({ error: 'Invoice not found' });
+    const id = Number(req.params.id);
+    const raw = await col('invoices').findOne({ id }, { projection: { _id: 0 } });
+    if (!raw) return res.status(404).json({ error: 'Invoice not found' });
 
-    const items = db
-      .prepare(
-        `SELECT sort_order, product_name, unit, quantity, discounted_unit_price AS unit_price, line_total
-         FROM invoice_items WHERE invoice_id = ? ORDER BY sort_order, id`
-      )
-      .all(id);
+    const [c, b, rawItems, settings] = await Promise.all([
+      col('customers').findOne({ id: raw.customer_id }, { projection: { _id: 0 } }),
+      col('brands').findOne({ id: raw.brand_id }, { projection: { _id: 0 } }),
+      col('invoice_items').find({ invoice_id: id }, { projection: { _id: 0 } }).sort({ sort_order: 1, id: 1 }).toArray(),
+      col('company_settings').findOne({ id: 1 }, { projection: { _id: 0 } }),
+    ]);
 
-    const settings = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
-    return res.status(200).json({ invoice: inv, items, company: settings });
+    const hasWalkin = Boolean(raw.walkin_name && raw.walkin_name.trim());
+    const inv = {
+      id: raw.id,
+      invoice_number: raw.invoice_number,
+      invoice_date: raw.invoice_date,
+      due_date: raw.due_date,
+      grand_total: raw.grand_total,
+      paid_amount: raw.paid_amount,
+      payment_status: raw.payment_status,
+      notes: raw.notes,
+      customer_name: hasWalkin ? raw.walkin_name : (c?.name || ''),
+      customer_company: hasWalkin ? '' : (c?.company_name || ''),
+      customer_phone: (raw.walkin_phone && raw.walkin_phone.trim()) ? raw.walkin_phone : (c?.phone || ''),
+      customer_address: hasWalkin ? '' : (c?.address || ''),
+      customer_city: hasWalkin ? '' : (c?.city || ''),
+      brand_name: b?.name || '',
+    };
+
+    const items = rawItems.map((ii) => ({
+      sort_order: ii.sort_order,
+      product_name: ii.product_name,
+      unit: ii.unit,
+      quantity: ii.quantity,
+      unit_price: ii.discounted_unit_price,
+      line_total: ii.line_total,
+    }));
+
+    return res.status(200).json({ invoice: inv, items, company: settings || {} });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to load print data' });
   } finally {
@@ -695,9 +753,7 @@ router.get('/invoices/:id/print-data', requireAuth, (req, res) => {
   }
 });
 
-router.post('/invoices', requireAuth, requirePermission('create_invoices'), (req, res) => {
-  const db = getDb();
-  let inTx = false;
+router.post('/invoices', requireAuth, requirePermission('create_invoices'), async (req, res) => {
   try {
     const {
       customer_id,
@@ -726,12 +782,13 @@ router.post('/invoices', requireAuth, requirePermission('create_invoices'), (req
     let attributedPlumber = null;
     if (plumber_id || (referral_code && String(referral_code).trim())) {
       if (plumber_id) {
-        attributedPlumber = db.prepare('SELECT * FROM plumbers WHERE id = ?').get(Number(plumber_id));
+        attributedPlumber = await col('plumbers').findOne({ id: Number(plumber_id) }, { projection: { _id: 0 } });
       } else {
         const cleanRef = String(referral_code).trim().toUpperCase();
-        attributedPlumber = db
-          .prepare('SELECT * FROM plumbers WHERE UPPER(plumber_code) = ? OR UPPER(referral_code) = ?')
-          .get(cleanRef, cleanRef);
+        attributedPlumber = await col('plumbers').findOne(
+          { $or: [{ plumber_code: cleanRef }, { referral_code: cleanRef }] },
+          { projection: { _id: 0 } }
+        );
       }
       if (!attributedPlumber) {
         return res.status(404).json({ error: 'Entered Plumber ID / Referral Code was not found' });
@@ -744,16 +801,16 @@ router.post('/invoices', requireAuth, requirePermission('create_invoices'), (req
       }
     }
 
-    const settings = db.prepare('SELECT * FROM company_settings WHERE id = 1').get();
+    const settings = (await col('company_settings').findOne({ id: 1 }, { projection: { _id: 0 } })) || {};
     const allowOverride = hasPermission(req.user, 'override_prices') || settings.allow_operator_price_override === 1;
 
-    const resolved = resolveCurrentDiscount(db, Number(customer_id), Number(brand_id));
+    const resolved = await resolveCurrentDiscount(null, Number(customer_id), Number(brand_id));
     const rawDisc = applied_discount_pct !== undefined && applied_discount_pct !== null && applied_discount_pct !== '' ? Number(applied_discount_pct) : null;
     const discPct = rawDisc !== null && !Number.isNaN(rawDisc) && rawDisc >= 0 && rawDisc <= 100 ? rawDisc : resolved.discount_pct;
 
     let built;
     try {
-      built = buildLineItems(db, items, discPct, allowOverride);
+      built = buildLineItems(items, discPct, allowOverride);
     } catch (err) {
       return res.status(403).json({ error: err.message });
     }
@@ -774,137 +831,96 @@ router.post('/invoices', requireAuth, requirePermission('create_invoices'), (req
     const paid = roundMoney(paid_amount || 0);
     const payStatus = paid >= built.grandTotal - 0.01 ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid';
 
-    db.exec('BEGIN');
-    inTx = true;
-    const custResolved = resolveWalkinOrSaveCustomer(db, customer_id, walkin_name, walkin_phone, save_as_customer, req.user);
-    const invNum = `${settings.invoice_prefix || 'INV'}-${settings.next_invoice_number}`;
-    db.prepare('UPDATE company_settings SET next_invoice_number = next_invoice_number + 1 WHERE id = 1').run();
+    const custResolved = await resolveWalkinOrSaveCustomer(customer_id, walkin_name, walkin_phone, save_as_customer, req.user);
+    const { number: seqNum } = await incrementSettingCounter('next_invoice_number');
+    const invNum = `${settings.invoice_prefix || 'INV'}-${seqNum}`;
+    const invDate = invoice_date || todayDate();
+    const now = nowSqlDate();
 
-    const invInfo = db
-      .prepare(
-        `INSERT INTO invoices (
-          invoice_number, customer_id, brand_id, price_list_id, applied_discount_pct,
-          subtotal_list_amount, total_discount_amount, grand_total, paid_amount, payment_status,
-          notes, invoice_date, due_date, walkin_name, walkin_phone,
-          plumber_id, referral_code, eligible_sales_amount, referral_verified, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        invNum,
-        custResolved.finalCustomerId,
-        brand_id,
-        price_list_id,
-        discPct,
-        built.subtotalList,
-        built.totalDiscount,
-        built.grandTotal,
-        paid,
-        payStatus,
-        notes || '',
-        invoice_date || new Date().toISOString().slice(0, 10),
-        due_date || '',
-        custResolved.finalWalkinName,
-        custResolved.finalWalkinPhone,
-        attributedPlumber ? attributedPlumber.id : null,
-        attributedPlumber ? attributedPlumber.referral_code : null,
-        eligibleAmt,
-        canVerifyReferralNow ? 1 : 0,
-        req.user.id
-      );
+    const { id: invId } = await insertDoc('invoices', {
+      invoice_number: invNum,
+      quotation_id: null,
+      customer_id: custResolved.finalCustomerId,
+      brand_id: Number(brand_id),
+      price_list_id: Number(price_list_id),
+      applied_discount_pct: discPct,
+      subtotal_list_amount: built.subtotalList,
+      total_discount_amount: built.totalDiscount,
+      grand_total: built.grandTotal,
+      paid_amount: paid,
+      payment_status: payStatus,
+      notes: notes || '',
+      invoice_date: invDate,
+      due_date: due_date || '',
+      walkin_name: custResolved.finalWalkinName,
+      walkin_phone: custResolved.finalWalkinPhone,
+      plumber_id: attributedPlumber ? attributedPlumber.id : null,
+      referral_code: attributedPlumber ? attributedPlumber.referral_code : null,
+      eligible_sales_amount: eligibleAmt,
+      referral_verified: canVerifyReferralNow ? 1 : 0,
+      created_by: req.user.id,
+      created_at: now,
+    });
 
-    const invId = invInfo.lastInsertRowid;
-    const insII = db.prepare(
-      `INSERT INTO invoice_items (
-        invoice_id, sort_order, brand_product_id, universal_product_id, is_shop_item, shop_item_id, product_name, unit,
-        quantity, list_price, discount_pct, discounted_unit_price, line_total, is_manual_price
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    await insertManyDocs(
+      'invoice_items',
+      built.computed.map((c) => ({ invoice_id: invId, ...c }))
     );
-    for (const c of built.computed) {
-      insII.run(
-        invId,
-        c.sort_order,
-        c.brand_product_id,
-        c.universal_product_id,
-        c.is_shop_item,
-        c.shop_item_id,
-        c.product_name,
-        c.unit,
-        c.quantity,
-        c.list_price,
-        c.discount_pct,
-        c.discounted_unit_price,
-        c.line_total,
-        c.is_manual_price
-      );
-    }
 
     if (paid > 0) {
-      db.prepare(
-        `INSERT INTO payments (customer_id, invoice_id, amount, payment_date, method, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        custResolved.finalCustomerId,
-        invId,
-        paid,
-        invoice_date || new Date().toISOString().slice(0, 10),
-        payment_method || 'Cash',
-        `Payment on ${invNum}`,
-        req.user.id
-      );
+      await insertDoc('payments', {
+        customer_id: custResolved.finalCustomerId,
+        invoice_id: invId,
+        amount: paid,
+        payment_date: invDate,
+        method: payment_method || 'Cash',
+        notes: `Payment on ${invNum}`,
+        created_by: req.user.id,
+        created_at: now,
+      });
     }
 
     if (attributedPlumber) {
-      const custRow = db.prepare('SELECT name, company_name, phone FROM customers WHERE id = ?').get(custResolved.finalCustomerId);
+      const custRow = await col('customers').findOne({ id: custResolved.finalCustomerId }, { projection: { _id: 0, name: 1, company_name: 1, phone: 1 } });
       const refCustName = custResolved.finalWalkinName || custRow?.company_name || custRow?.name || 'Customer';
       const refCustPhone = custResolved.finalWalkinPhone || custRow?.phone || '';
-      db.prepare(
-        `INSERT INTO referred_sales (
-          invoice_id, invoice_number, invoice_date, customer_id, customer_name, customer_mobile,
-          is_genuine_referral, plumber_id, plumber_code_snapshot, referral_code_snapshot,
-          total_invoice_amount, eligible_sales_amount, payment_status, transaction_status,
-          notes, verified_by, verified_at, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        invId,
-        invNum,
-        invoice_date || new Date().toISOString().slice(0, 10),
-        custResolved.finalCustomerId,
-        refCustName,
-        refCustPhone,
-        attributedPlumber.id,
-        attributedPlumber.plumber_code,
-        attributedPlumber.referral_code,
-        built.grandTotal,
-        eligibleAmt ?? built.grandTotal,
-        payStatus,
-        canVerifyReferralNow ? 'Verified' : 'Pending',
-        notes || '',
-        canVerifyReferralNow ? req.user.id : null,
-        canVerifyReferralNow ? new Date().toISOString().slice(0, 19).replace('T', ' ') : null,
-        req.user.id
-      );
-      recalculatePlumberLoyalty(db, attributedPlumber.id, req.user);
+      await insertDoc('referred_sales', {
+        invoice_id: invId,
+        invoice_number: invNum,
+        invoice_date: invDate,
+        customer_id: custResolved.finalCustomerId,
+        customer_name: refCustName,
+        customer_mobile: refCustPhone,
+        is_genuine_referral: 1,
+        plumber_id: attributedPlumber.id,
+        plumber_code_snapshot: attributedPlumber.plumber_code,
+        referral_code_snapshot: attributedPlumber.referral_code,
+        total_invoice_amount: built.grandTotal,
+        eligible_sales_amount: eligibleAmt ?? built.grandTotal,
+        returned_amount: 0,
+        return_notes: '',
+        returned_at: null,
+        payment_status: payStatus,
+        transaction_status: canVerifyReferralNow ? 'Verified' : 'Pending',
+        notes: notes || '',
+        verified_by: canVerifyReferralNow ? req.user.id : null,
+        verified_at: canVerifyReferralNow ? now : null,
+        created_by: req.user.id,
+        created_at: now,
+      });
+      await recalculatePlumberLoyalty(null, attributedPlumber.id, req.user);
     }
 
     const manualCount = built.computed.filter((c) => c.is_manual_price).length;
-    logAudit(
+    await logAudit(
       req.user,
       'CREATE_INVOICE',
       'invoice',
       invId,
       `Generated Invoice ${invNum} (Total: ${built.grandTotal}${manualCount ? `, ${manualCount} manual price overrides` : ''})`
     );
-    db.exec('COMMIT');
-    inTx = false;
     return res.status(201).json({ id: invId, invoice_number: invNum, grand_total: built.grandTotal });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to generate invoice' });
   } finally {
     // Create invoice finalized
@@ -917,8 +933,7 @@ router.post('/scan-slip', requireAuth, requirePermission('create_invoices', 'man
     return res.status(400).json({ error: 'Please upload a photo or image of the paper list.' });
   }
   try {
-    const db = getDb();
-    const settings = db.prepare('SELECT gemini_api_key FROM company_settings WHERE id = 1').get();
+    const settings = await col('company_settings').findOne({ id: 1 }, { projection: { _id: 0, gemini_api_key: 1 } });
     const extracted = await extractLinesFromSlipImage(
       req.file.buffer,
       req.file.mimetype,
@@ -927,19 +942,19 @@ router.post('/scan-slip', requireAuth, requirePermission('create_invoices', 'man
 
     const requestedBrandId = req.body?.brand_id ? Number(req.body.brand_id) : null;
     const defaultBrand = requestedBrandId
-      ? db.prepare('SELECT id FROM brands WHERE id = ? AND is_active = 1').get(requestedBrandId)
-      : db.prepare('SELECT id FROM brands WHERE is_active = 1 ORDER BY id LIMIT 1').get();
+      ? await col('brands').findOne({ id: requestedBrandId, is_active: 1 }, { projection: { _id: 0, id: 1 } })
+      : await col('brands').findOne({ is_active: 1 }, { sort: { id: 1 }, projection: { _id: 0, id: 1 } });
 
     let matchResult = null;
     if (defaultBrand) {
-      matchResult = matchLinesAgainstBrand(db, {
+      matchResult = await matchLinesAgainstBrand(null, {
         brand_id: defaultBrand.id,
         customer_id: req.body?.customer_id ? Number(req.body.customer_id) : null,
         lines: extracted.lines,
       });
     }
 
-    logAudit(
+    await logAudit(
       req.user,
       'SCAN_PAPER_SLIP',
       'slip_scan',
@@ -960,15 +975,14 @@ router.post('/scan-slip', requireAuth, requirePermission('create_invoices', 'man
   }
 });
 
-router.post('/match-slip-lines', requireAuth, requirePermission('create_invoices', 'manage_quotations'), (req, res) => {
+router.post('/match-slip-lines', requireAuth, requirePermission('create_invoices', 'manage_quotations'), async (req, res) => {
   try {
     const { brand_id, customer_id, price_list_id, lines, raw_text } = req.body || {};
     if (!brand_id) {
       return res.status(400).json({ error: 'Please select a target Company / Brand.' });
     }
-    const db = getDb();
     const parsedLines = Array.isArray(lines) && lines.length > 0 ? lines : parseSlipText(raw_text || '');
-    const matchResult = matchLinesAgainstBrand(db, {
+    const matchResult = await matchLinesAgainstBrand(null, {
       brand_id: Number(brand_id),
       customer_id: customer_id ? Number(customer_id) : null,
       price_list_id: price_list_id ? Number(price_list_id) : null,

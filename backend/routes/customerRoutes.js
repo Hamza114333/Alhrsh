@@ -1,35 +1,63 @@
 import express from 'express';
-import { getDb, logAudit } from '../db.js';
+import { col, deleteDocs, findAll, insertDoc, logAudit, updateDoc } from '../db.js';
 import { requireAuth, requirePermission } from '../middleware.js';
 import { syncReferredSaleFromInvoice } from '../loyaltyEngine.js';
 
 const router = express.Router();
 
-router.get('/', requireAuth, (req, res) => {
+router.get('/', requireAuth, async (req, res) => {
   try {
-    const db = getDb();
     const q = (req.query.q || '').trim().toLowerCase();
-    let sql = `
-      SELECT c.*,
-        (SELECT COUNT(*) FROM invoices i WHERE i.customer_id = c.id) AS invoice_count,
-        (SELECT COUNT(*) FROM quotations qn WHERE qn.customer_id = c.id) AS quotation_count,
-        COALESCE((SELECT SUM(i.grand_total) FROM invoices i WHERE i.customer_id = c.id), 0) AS total_billed,
-        COALESCE((SELECT SUM(i.paid_amount) FROM invoices i WHERE i.customer_id = c.id), 0) AS total_paid_on_invoices,
-        COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.customer_id = c.id AND p.invoice_id IS NULL), 0) AS unallocated_payments
-      FROM customers c
-      WHERE c.is_active = 1
-    `;
-    const params = [];
-    if (q) {
-      sql += ' AND (LOWER(c.name) LIKE ? OR LOWER(COALESCE(c.company_name, "")) LIKE ? OR LOWER(COALESCE(c.phone, "")) LIKE ? OR LOWER(COALESCE(c.city, "")) LIKE ?)';
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+    const [rawCustomers, allInvoices, allQuotations, allPayments] = await Promise.all([
+      findAll('customers', { is_active: { $ne: 0 } }, { name: 1 }),
+      findAll('invoices', {}),
+      findAll('quotations', {}),
+      findAll('payments', {}),
+    ]);
+
+    const invStats = new Map();
+    for (const i of allInvoices) {
+      const rec = invStats.get(i.customer_id) || { count: 0, billed: 0, paid: 0 };
+      rec.count += 1;
+      rec.billed += Number(i.grand_total || 0);
+      rec.paid += Number(i.paid_amount || 0);
+      invStats.set(i.customer_id, rec);
     }
-    sql += ' ORDER BY c.name';
-    const rows = db.prepare(sql).all(...params);
-    const customers = rows.map((c) => {
-      const outstanding = Math.round((c.opening_balance + (c.total_billed - c.total_paid_on_invoices) - c.unallocated_payments) * 100) / 100;
-      return { ...c, outstanding_balance: outstanding };
-    });
+    const qtnCount = new Map();
+    for (const qn of allQuotations) {
+      qtnCount.set(qn.customer_id, (qtnCount.get(qn.customer_id) || 0) + 1);
+    }
+    const unallocByCust = new Map();
+    for (const p of allPayments) {
+      if (!p.invoice_id) {
+        unallocByCust.set(p.customer_id, (unallocByCust.get(p.customer_id) || 0) + Number(p.amount || 0));
+      }
+    }
+
+    const customers = rawCustomers
+      .filter((c) => {
+        if (!q) return true;
+        return (
+          (c.name || '').toLowerCase().includes(q) ||
+          (c.company_name || '').toLowerCase().includes(q) ||
+          (c.phone || '').toLowerCase().includes(q) ||
+          (c.city || '').toLowerCase().includes(q)
+        );
+      })
+      .map((c) => {
+        const st = invStats.get(c.id) || { count: 0, billed: 0, paid: 0 };
+        const unalloc = unallocByCust.get(c.id) || 0;
+        const outstanding = Math.round(((c.opening_balance || 0) + (st.billed - st.paid) - unalloc) * 100) / 100;
+        return {
+          ...c,
+          invoice_count: st.count,
+          quotation_count: qtnCount.get(c.id) || 0,
+          total_billed: st.billed,
+          total_paid_on_invoices: st.paid,
+          unallocated_payments: unalloc,
+          outstanding_balance: outstanding,
+        };
+      });
     return res.status(200).json({ customers });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to load customers' });
@@ -38,60 +66,55 @@ router.get('/', requireAuth, (req, res) => {
   }
 });
 
-router.get('/:id', requireAuth, (req, res) => {
+router.get('/:id', requireAuth, async (req, res) => {
   try {
-    const { id } = req.params;
-    const db = getDb();
-    const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+    const id = Number(req.params.id);
+    const customer = await col('customers').findOne({ id }, { projection: { _id: 0 } });
     if (!customer) return res.status(404).json({ error: 'Customer not found' });
 
-    const discounts = db
-      .prepare(
-        `SELECT b.id AS brand_id, b.name AS brand_name, b.code AS brand_code, b.default_discount_pct,
-           cbd.discount_pct AS customer_discount_pct
-         FROM brands b
-         LEFT JOIN customer_brand_discounts cbd ON cbd.brand_id = b.id AND cbd.customer_id = ?
-         WHERE b.is_active = 1
-         ORDER BY b.name`
-      )
-      .all(id);
+    const [brands, custDiscounts, priceLists, rawInvoices, rawQuotations, rawPayments] = await Promise.all([
+      findAll('brands', { is_active: { $ne: 0 } }, { name: 1 }),
+      findAll('customer_brand_discounts', { customer_id: id }),
+      findAll('price_lists', {}),
+      findAll('invoices', { customer_id: id }, { invoice_date: -1, id: -1 }),
+      findAll('quotations', { customer_id: id }, { created_at: -1, id: -1 }),
+      findAll('payments', { customer_id: id }, { payment_date: -1, id: -1 }),
+    ]);
 
-    const invoices = db
-      .prepare(
-        `SELECT i.*, b.name AS brand_name, pl.name AS price_list_name
-         FROM invoices i
-         JOIN brands b ON b.id = i.brand_id
-         JOIN price_lists pl ON pl.id = i.price_list_id
-         WHERE i.customer_id = ?
-         ORDER BY i.invoice_date DESC, i.id DESC`
-      )
-      .all(id);
+    const cbdMap = new Map(custDiscounts.map((d) => [d.brand_id, d.discount_pct]));
+    const brandMap = new Map(brands.map((b) => [b.id, b]));
+    const plMap = new Map(priceLists.map((pl) => [pl.id, pl]));
+    const invMap = new Map(rawInvoices.map((i) => [i.id, i]));
 
-    const quotations = db
-      .prepare(
-        `SELECT q.*, b.name AS brand_name, pl.name AS price_list_name
-         FROM quotations q
-         JOIN brands b ON b.id = q.brand_id
-         JOIN price_lists pl ON pl.id = q.price_list_id
-         WHERE q.customer_id = ?
-         ORDER BY q.created_at DESC, q.id DESC`
-      )
-      .all(id);
+    const discounts = brands.map((b) => ({
+      brand_id: b.id,
+      brand_name: b.name,
+      brand_code: b.code,
+      default_discount_pct: b.default_discount_pct,
+      customer_discount_pct: cbdMap.has(b.id) ? cbdMap.get(b.id) : null,
+    }));
 
-    const payments = db
-      .prepare(
-        `SELECT p.*, i.invoice_number
-         FROM payments p
-         LEFT JOIN invoices i ON i.id = p.invoice_id
-         WHERE p.customer_id = ?
-         ORDER BY p.payment_date DESC, p.id DESC`
-      )
-      .all(id);
+    const invoices = rawInvoices.map((i) => ({
+      ...i,
+      brand_name: brandMap.get(i.brand_id)?.name || '',
+      price_list_name: plMap.get(i.price_list_id)?.name || '',
+    }));
 
-    const totalBilled = invoices.reduce((s, inv) => s + inv.grand_total, 0);
-    const totalPaidInvoices = invoices.reduce((s, inv) => s + inv.paid_amount, 0);
-    const unallocated = payments.filter((p) => !p.invoice_id).reduce((s, p) => s + p.amount, 0);
-    const outstanding_balance = Math.round((customer.opening_balance + (totalBilled - totalPaidInvoices) - unallocated) * 100) / 100;
+    const quotations = rawQuotations.map((q) => ({
+      ...q,
+      brand_name: brandMap.get(q.brand_id)?.name || '',
+      price_list_name: plMap.get(q.price_list_id)?.name || '',
+    }));
+
+    const payments = rawPayments.map((p) => ({
+      ...p,
+      invoice_number: p.invoice_id ? invMap.get(p.invoice_id)?.invoice_number || null : null,
+    }));
+
+    const totalBilled = invoices.reduce((s, inv) => s + Number(inv.grand_total || 0), 0);
+    const totalPaidInvoices = invoices.reduce((s, inv) => s + Number(inv.paid_amount || 0), 0);
+    const unallocated = payments.filter((p) => !p.invoice_id).reduce((s, p) => s + Number(p.amount || 0), 0);
+    const outstanding_balance = Math.round(((customer.opening_balance || 0) + (totalBilled - totalPaidInvoices) - unallocated) * 100) / 100;
 
     return res.status(200).json({
       customer: { ...customer, outstanding_balance },
@@ -107,30 +130,25 @@ router.get('/:id', requireAuth, (req, res) => {
   }
 });
 
-router.post('/', requireAuth, requirePermission('manage_customers'), (req, res) => {
+router.post('/', requireAuth, requirePermission('manage_customers'), async (req, res) => {
   try {
     const { name, company_name, phone, email, address, city, tax_id, opening_balance, notes } = req.body || {};
     if (!name) return res.status(400).json({ error: 'Customer name is required' });
 
-    const db = getDb();
-    const info = db
-      .prepare(
-        `INSERT INTO customers (name, company_name, phone, email, address, city, tax_id, opening_balance, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        name.trim(),
-        company_name || '',
-        phone || '',
-        email || '',
-        address || '',
-        city || '',
-        tax_id || '',
-        Number(opening_balance || 0),
-        notes || ''
-      );
-    logAudit(req.user, 'CREATE_CUSTOMER', 'customer', info.lastInsertRowid, `Added customer ${name}`);
-    return res.status(201).json({ id: info.lastInsertRowid });
+    const created = await insertDoc('customers', {
+      name: name.trim(),
+      company_name: company_name || '',
+      phone: phone || '',
+      email: email || '',
+      address: address || '',
+      city: city || '',
+      tax_id: tax_id || '',
+      opening_balance: Number(opening_balance || 0),
+      notes: notes || '',
+      is_active: 1,
+    });
+    await logAudit(req.user, 'CREATE_CUSTOMER', 'customer', created.id, `Added customer ${name}`);
+    return res.status(201).json({ id: created.id });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to create customer' });
   } finally {
@@ -138,32 +156,26 @@ router.post('/', requireAuth, requirePermission('manage_customers'), (req, res) 
   }
 });
 
-router.put('/:id', requireAuth, requirePermission('manage_customers'), (req, res) => {
+router.put('/:id', requireAuth, requirePermission('manage_customers'), async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = Number(req.params.id);
     const { name, company_name, phone, email, address, city, tax_id, opening_balance, notes, is_active } = req.body || {};
-    const db = getDb();
-    const existing = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+    const existing = await col('customers').findOne({ id });
     if (!existing) return res.status(404).json({ error: 'Customer not found' });
 
-    db.prepare(
-      `UPDATE customers
-       SET name = ?, company_name = ?, phone = ?, email = ?, address = ?, city = ?, tax_id = ?, opening_balance = ?, notes = ?, is_active = ?
-       WHERE id = ?`
-    ).run(
-      name ? name.trim() : existing.name,
-      company_name !== undefined ? company_name : existing.company_name,
-      phone !== undefined ? phone : existing.phone,
-      email !== undefined ? email : existing.email,
-      address !== undefined ? address : existing.address,
-      city !== undefined ? city : existing.city,
-      tax_id !== undefined ? tax_id : existing.tax_id,
-      opening_balance !== undefined ? Number(opening_balance) : existing.opening_balance,
-      notes !== undefined ? notes : existing.notes,
-      is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active,
-      id
-    );
-    logAudit(req.user, 'UPDATE_CUSTOMER', 'customer', id, `Updated customer ${name || existing.name}`);
+    await updateDoc('customers', { id }, {
+      name: name ? name.trim() : existing.name,
+      company_name: company_name !== undefined ? company_name : existing.company_name,
+      phone: phone !== undefined ? phone : existing.phone,
+      email: email !== undefined ? email : existing.email,
+      address: address !== undefined ? address : existing.address,
+      city: city !== undefined ? city : existing.city,
+      tax_id: tax_id !== undefined ? tax_id : existing.tax_id,
+      opening_balance: opening_balance !== undefined ? Number(opening_balance) : existing.opening_balance,
+      notes: notes !== undefined ? notes : existing.notes,
+      is_active: is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active,
+    });
+    await logAudit(req.user, 'UPDATE_CUSTOMER', 'customer', id, `Updated customer ${name || existing.name}`);
     return res.status(200).json({ ok: true });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to update customer' });
@@ -172,96 +184,74 @@ router.put('/:id', requireAuth, requirePermission('manage_customers'), (req, res
   }
 });
 
-router.put('/:id/discounts', requireAuth, requirePermission('manage_customers'), (req, res) => {
-  const { id } = req.params;
-  const { discounts } = req.body || {}; // [{ brand_id, discount_pct: number | null }]
-  const db = getDb();
-  let inTx = false;
+router.put('/:id/discounts', requireAuth, requirePermission('manage_customers'), async (req, res) => {
   try {
+    const id = Number(req.params.id);
+    const { discounts } = req.body || {};
     if (!Array.isArray(discounts)) return res.status(400).json({ error: 'discounts array required' });
-    const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+    const customer = await col('customers').findOne({ id });
     if (!customer) return res.status(404).json({ error: 'Customer not found' });
 
-    db.exec('BEGIN');
-    inTx = true;
-    const upsert = db.prepare(
-      `INSERT INTO customer_brand_discounts (customer_id, brand_id, discount_pct, updated_at)
-       VALUES (?, ?, ?, datetime('now'))
-       ON CONFLICT(customer_id, brand_id) DO UPDATE SET discount_pct = excluded.discount_pct, updated_at = datetime('now')`
-    );
-    const del = db.prepare('DELETE FROM customer_brand_discounts WHERE customer_id = ? AND brand_id = ?');
-
     for (const d of discounts) {
+      const bId = Number(d.brand_id);
       if (d.discount_pct === null || d.discount_pct === '' || d.discount_pct === undefined) {
-        del.run(id, d.brand_id);
+        await deleteDocs('customer_brand_discounts', { customer_id: id, brand_id: bId });
       } else {
         const val = Number(d.discount_pct);
         if (Number.isNaN(val) || val < 0 || val > 100) {
-          throw new Error('Discount percentage must be between 0 and 100');
+          return res.status(400).json({ error: 'Discount percentage must be between 0 and 100' });
         }
-        upsert.run(id, d.brand_id, val);
+        const existing = await col('customer_brand_discounts').findOne({ customer_id: id, brand_id: bId });
+        if (existing) {
+          await updateDoc('customer_brand_discounts', { id: existing.id }, { discount_pct: val });
+        } else {
+          await insertDoc('customer_brand_discounts', { customer_id: id, brand_id: bId, discount_pct: val });
+        }
       }
     }
-    logAudit(req.user, 'UPDATE_CUSTOMER_DISCOUNTS', 'customer', id, `Updated brand discounts for ${customer.company_name || customer.name}`, discounts);
-    db.exec('COMMIT');
-    inTx = false;
+    await logAudit(req.user, 'UPDATE_CUSTOMER_DISCOUNTS', 'customer', id, `Updated brand discounts for ${customer.company_name || customer.name}`, discounts);
     return res.status(200).json({ ok: true });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(400).json({ error: err?.message || 'Failed to update customer discounts' });
   } finally {
     // Update discounts finalized
   }
 });
 
-router.post('/:id/payments', requireAuth, requirePermission('create_invoices', 'manage_customers'), (req, res) => {
-  const { id } = req.params;
-  const { invoice_id, amount, payment_date, method, reference, notes } = req.body || {};
-  const db = getDb();
-  let inTx = false;
+router.post('/:id/payments', requireAuth, requirePermission('create_invoices', 'manage_customers'), async (req, res) => {
   try {
+    const id = Number(req.params.id);
+    const { invoice_id, amount, payment_date, method, reference, notes } = req.body || {};
     const amt = Number(amount);
     if (!amt || amt <= 0) return res.status(400).json({ error: 'Positive payment amount is required' });
 
-    const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+    const customer = await col('customers').findOne({ id });
     if (!customer) return res.status(404).json({ error: 'Customer not found' });
 
-    db.exec('BEGIN');
-    inTx = true;
-    const info = db
-      .prepare(
-        `INSERT INTO payments (customer_id, invoice_id, amount, payment_date, method, reference, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(id, invoice_id || null, amt, payment_date || new Date().toISOString().slice(0, 10), method || 'Cash', reference || '', notes || '', req.user.id);
+    const invId = invoice_id ? Number(invoice_id) : null;
+    const created = await insertDoc('payments', {
+      customer_id: id,
+      invoice_id: invId,
+      amount: amt,
+      payment_date: payment_date || new Date().toISOString().slice(0, 10),
+      method: method || 'Cash',
+      reference: reference || '',
+      notes: notes || '',
+      created_by: req.user.id,
+    });
 
-    if (invoice_id) {
-      const inv = db.prepare('SELECT * FROM invoices WHERE id = ? AND customer_id = ?').get(invoice_id, id);
+    if (invId) {
+      const inv = await col('invoices').findOne({ id: invId, customer_id: id });
       if (inv) {
-        const newPaid = Math.round((inv.paid_amount + amt) * 100) / 100;
+        const newPaid = Math.round((Number(inv.paid_amount || 0) + amt) * 100) / 100;
         const status = newPaid >= inv.grand_total - 0.01 ? 'Paid' : newPaid > 0 ? 'Partial' : 'Unpaid';
-        db.prepare('UPDATE invoices SET paid_amount = ?, payment_status = ? WHERE id = ?').run(newPaid, status, invoice_id);
-        syncReferredSaleFromInvoice(db, invoice_id, req.user);
+        await updateDoc('invoices', { id: invId }, { paid_amount: newPaid, payment_status: status });
+        await syncReferredSaleFromInvoice(null, invId, req.user);
       }
     }
-    logAudit(req.user, 'RECORD_PAYMENT', 'payment', info.lastInsertRowid, `Recorded payment of ${amt} for ${customer.company_name || customer.name}`);
-    db.exec('COMMIT');
-    inTx = false;
-    return res.status(201).json({ id: info.lastInsertRowid });
+    await logAudit(req.user, 'RECORD_PAYMENT', 'payment', created.id, `Recorded payment of ${amt} for ${customer.company_name || customer.name}`);
+    return res.status(201).json({ id: created.id });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to record customer payment' });
   } finally {
     // Customer payment finalized

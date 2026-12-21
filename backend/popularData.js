@@ -11,6 +11,7 @@
  * 9. SOLVENT RATE 05-10-2026.pdf (Effective: 2026-10-05)
  */
 
+import { col, deleteDocs, findAll, insertDoc, insertManyDocs, updateDoc, updateManyDocs } from './db.js';
 import { ensureSharedUpcs } from './universalCatalogData.js';
 
 function sanitizeSkuPart(value) {
@@ -900,24 +901,17 @@ export const POPULAR_PRICE_LISTS = [
   },
 ];
 
-function resolveCategoryIds(db) {
-  const ensureCat = (name, parentType, description) => {
-    const existing = db.prepare(`SELECT id FROM categories WHERE name = ?`).get(name);
+async function resolveCategoryIds() {
+  const ensureCat = async (name, parentType, description) => {
+    const existing = await col('categories').findOne({ name });
     if (existing) return existing.id;
-    return Number(
-      db
-        .prepare(`INSERT INTO categories (name, parent_type, description) VALUES (?, ?, ?)`)
-        .run(name, parentType, description).lastInsertRowid
-    );
+    const created = await insertDoc('categories', { name, parent_type: parentType, description });
+    return created.id;
   };
 
-  const sanitaryPipe =
-    db.prepare(`SELECT id FROM categories WHERE name = 'Sanitary - Pipes & Fittings'`).get()?.id ??
-    ensureCat('Sanitary - Pipes & Fittings', 'Sanitary', 'uPVC, PPRC pipes, elbows, tees, sockets, traps');
-  const sanitaryValve =
-    db.prepare(`SELECT id FROM categories WHERE name = 'Sanitary - Valves & Taps'`).get()?.id ??
-    ensureCat('Sanitary - Valves & Taps', 'Sanitary', 'Brass ball valves, gate valves, bib cocks');
-  const electricalConduit = ensureCat(
+  const sanitaryPipe = await ensureCat('Sanitary - Pipes & Fittings', 'Sanitary', 'uPVC, PPRC pipes, elbows, tees, sockets, traps');
+  const sanitaryValve = await ensureCat('Sanitary - Valves & Taps', 'Sanitary', 'Brass ball valves, gate valves, bib cocks');
+  const electricalConduit = await ensureCat(
     'Electrical - Conduit Pipes & Fittings',
     'Electrical',
     'Electric conduit pipes, bends, sockets, boxes, and cable trunking'
@@ -930,179 +924,133 @@ function resolveCategoryIds(db) {
   };
 }
 
-/**
- * Replaces all Popular products and price lists cleanly with the 9 official PDF price lists.
- * Also removes placeholder default product line if empty, preserves all existing quotations/invoices,
- * and links matching products to shared Universal Product Codes (UPCs).
- */
-export function syncPopularOfficialLists(db, createdByUserId = 1, { manageTransaction = true } = {}) {
-  const runSync = () => {
-    const popular = db.prepare(`SELECT id, default_discount_pct FROM brands WHERE name = 'Popular'`).get();
-    if (!popular) {
-      throw new Error('Brand "Popular" not found in database.');
+export async function syncPopularOfficialLists(_db, createdByUserId = 1, _opts = {}) {
+  const popular = await col('brands').findOne({ name: 'Popular' });
+  if (!popular) {
+    throw new Error('Brand "Popular" not found in database.');
+  }
+
+  const brandId = popular.id;
+  const brandDiscount = Number(popular.default_discount_pct ?? 40);
+  const categories = await resolveCategoryIds();
+  const upcMap = await ensureSharedUpcs(null, categories);
+
+  const productLineMap = new Map();
+  for (const [lineName, desc] of POPULAR_PRODUCT_LINES) {
+    const existingLine = await col('brand_product_lines').findOne({
+      brand_id: brandId,
+      name: { $regex: `^${lineName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
+    });
+    if (existingLine) {
+      await updateDoc('brand_product_lines', { id: existingLine.id }, { is_active: 1 });
+      productLineMap.set(lineName, existingLine.id);
+    } else {
+      const created = await insertDoc('brand_product_lines', { brand_id: brandId, name: lineName, description: desc, is_active: 1 });
+      productLineMap.set(lineName, created.id);
     }
+  }
 
-    const brandId = popular.id;
-    const brandDiscount = Number(popular.default_discount_pct ?? 40);
-    const categories = resolveCategoryIds(db);
-    const upcMap = ensureSharedUpcs(db, categories);
+  const oldPriceListIds = (await findAll('price_lists', { brand_id: brandId })).map((r) => r.id);
+  const customerDiscounts = await findAll('customer_brand_discounts', { brand_id: brandId });
 
-    const productLineMap = new Map();
-    for (const [lineName, desc] of POPULAR_PRODUCT_LINES) {
-      const existingLine = db
-        .prepare('SELECT id FROM brand_product_lines WHERE brand_id = ? AND LOWER(name) = LOWER(?)')
-        .get(brandId, lineName);
-      if (existingLine) {
-        db.prepare('UPDATE brand_product_lines SET is_active = 1 WHERE id = ?').run(existingLine.id);
-        productLineMap.set(lineName, existingLine.id);
-      } else {
-        const lineId = Number(
-          db
-            .prepare('INSERT INTO brand_product_lines (brand_id, name, description, is_active) VALUES (?, ?, ?, 1)')
-            .run(brandId, lineName, desc).lastInsertRowid
-        );
-        productLineMap.set(lineName, lineId);
-      }
+  const createdLists = {};
+  const plCustomerDocs = [];
+
+  for (const pl of POPULAR_PRICE_LISTS) {
+    const lineId = productLineMap.get(pl.productLine) ?? null;
+    const plDoc = await insertDoc('price_lists', {
+      brand_id: brandId,
+      product_line_id: lineId,
+      name: pl.name,
+      effective_date: pl.effectiveDate,
+      import_date: pl.importDate,
+      source_filename: pl.sourceFilename,
+      default_discount_pct_snapshot: brandDiscount,
+      notes: pl.notes,
+      created_by: createdByUserId,
+    });
+    for (const cd of customerDiscounts) {
+      plCustomerDocs.push({ price_list_id: plDoc.id, customer_id: cd.customer_id, discount_pct: cd.discount_pct });
     }
-
-    const oldPriceListIds = db
-      .prepare(`SELECT id FROM price_lists WHERE brand_id = ?`)
-      .all(brandId)
-      .map((r) => r.id);
-
-    const customerDiscounts = db
-      .prepare(`SELECT customer_id, discount_pct FROM customer_brand_discounts WHERE brand_id = ?`)
-      .all(brandId);
-
-    const insertPL = db.prepare(
-      `INSERT INTO price_lists (brand_id, product_line_id, name, effective_date, import_date, source_filename, default_discount_pct_snapshot, notes, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const insertPLCD = db.prepare(
-      `INSERT INTO price_list_customer_discounts (price_list_id, customer_id, discount_pct) VALUES (?, ?, ?)`
-    );
-    const insertBP = db.prepare(
-      `INSERT INTO brand_products (brand_id, product_line_id, universal_product_id, brand_product_name, brand_sku, category_id, size, specification, unit)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const insertPLI = db.prepare(
-      `INSERT INTO price_list_items (price_list_id, brand_product_id, list_price) VALUES (?, ?, ?)`
-    );
-
-    const createdLists = {};
-    let totalItemsInserted = 0;
-
-    // 1. Insert the 9 official price lists first
-    for (const pl of POPULAR_PRICE_LISTS) {
-      const lineId = productLineMap.get(pl.productLine) ?? null;
-      const plId = Number(
-        insertPL.run(
-          brandId,
-          lineId,
-          pl.name,
-          pl.effectiveDate,
-          pl.importDate,
-          pl.sourceFilename,
-          brandDiscount,
-          pl.notes,
-          createdByUserId
-        ).lastInsertRowid
-      );
-      for (const cd of customerDiscounts) {
-        insertPLCD.run(plId, cd.customer_id, cd.discount_pct);
-      }
-      createdLists[pl.key] = {
-        id: plId,
-        productLineId: lineId,
-        productLine: pl.productLine,
-        name: pl.name,
-        effectiveDate: pl.effectiveDate,
-        itemCount: pl.items.length,
-      };
-    }
-
-    const defaultNewPlId = createdLists.sch40.id;
-
-    // 2. Preserve existing quotations / invoices while replacing old Popular catalog
-    if (oldPriceListIds.length > 0) {
-      const placeholders = oldPriceListIds.map(() => '?').join(',');
-      db.prepare(`UPDATE quotations SET price_list_id = ? WHERE price_list_id IN (${placeholders})`).run(
-        defaultNewPlId,
-        ...oldPriceListIds
-      );
-      db.prepare(`UPDATE invoices SET price_list_id = ? WHERE price_list_id IN (${placeholders})`).run(
-        defaultNewPlId,
-        ...oldPriceListIds
-      );
-      db.prepare(`DELETE FROM price_lists WHERE id IN (${placeholders})`).run(...oldPriceListIds);
-    }
-
-    db.prepare(
-      `UPDATE quotation_items SET brand_product_id = NULL WHERE brand_product_id IN (SELECT id FROM brand_products WHERE brand_id = ?)`
-    ).run(brandId);
-    db.prepare(
-      `UPDATE invoice_items SET brand_product_id = NULL WHERE brand_product_id IN (SELECT id FROM brand_products WHERE brand_id = ?)`
-    ).run(brandId);
-    db.prepare(`DELETE FROM brand_products WHERE brand_id = ?`).run(brandId);
-
-    // 3. Insert all official Popular products and their price list items
-    let linkedUpcCount = 0;
-    for (const pl of POPULAR_PRICE_LISTS) {
-      const plId = createdLists[pl.key].id;
-      const lineId = createdLists[pl.key].productLineId;
-      for (const item of pl.items) {
-        const upcId = item.upcCode ? upcMap.get(item.upcCode) ?? null : null;
-        if (upcId) linkedUpcCount += 1;
-        const bpId = Number(
-          insertBP.run(
-            brandId,
-            lineId,
-            upcId,
-            item.name,
-            item.sku,
-            categories[item.categoryKey],
-            item.size,
-            item.spec,
-            item.unit
-          ).lastInsertRowid
-        );
-        insertPLI.run(plId, bpId, item.price);
-        totalItemsInserted += 1;
-      }
-    }
-
-    // 4. Remove the generic 'uPVC Pipes & Fittings' placeholder line under Popular if empty
-    const placeholderLine = db
-      .prepare("SELECT id FROM brand_product_lines WHERE brand_id = ? AND name = 'uPVC Pipes & Fittings'")
-      .get(brandId);
-    if (placeholderLine) {
-      const usedCount =
-        db.prepare('SELECT COUNT(*) AS c FROM brand_products WHERE product_line_id = ?').get(placeholderLine.id).c +
-        db.prepare('SELECT COUNT(*) AS c FROM price_lists WHERE product_line_id = ?').get(placeholderLine.id).c;
-      if (usedCount === 0) {
-        db.prepare('DELETE FROM brand_product_lines WHERE id = ?').run(placeholderLine.id);
-      }
-    }
-
-    return {
-      brandId,
-      totalItems: totalItemsInserted,
-      linkedUpcCount,
-      priceLists: Object.values(createdLists),
+    createdLists[pl.key] = {
+      id: plDoc.id,
+      productLineId: lineId,
+      productLine: pl.productLine,
+      name: pl.name,
+      effectiveDate: pl.effectiveDate,
+      itemCount: pl.items.length,
     };
+  }
+  if (plCustomerDocs.length > 0) {
+    await insertManyDocs('price_list_customer_discounts', plCustomerDocs);
+  }
+
+  const defaultNewPlId = createdLists.sch40.id;
+
+  if (oldPriceListIds.length > 0) {
+    await updateManyDocs('quotations', { price_list_id: { $in: oldPriceListIds } }, { price_list_id: defaultNewPlId });
+    await updateManyDocs('invoices', { price_list_id: { $in: oldPriceListIds } }, { price_list_id: defaultNewPlId });
+    await deleteDocs('price_list_items', { price_list_id: { $in: oldPriceListIds } });
+    await deleteDocs('price_list_customer_discounts', { price_list_id: { $in: oldPriceListIds } });
+    await deleteDocs('price_lists', { id: { $in: oldPriceListIds } });
+  }
+
+  const oldBpIds = (await findAll('brand_products', { brand_id: brandId })).map((b) => b.id);
+  if (oldBpIds.length > 0) {
+    await updateManyDocs('quotation_items', { brand_product_id: { $in: oldBpIds } }, { brand_product_id: null });
+    await updateManyDocs('invoice_items', { brand_product_id: { $in: oldBpIds } }, { brand_product_id: null });
+  }
+  await deleteDocs('brand_products', { brand_id: brandId });
+
+  let linkedUpcCount = 0;
+  const bpPayload = [];
+  const pliRefs = [];
+  for (const pl of POPULAR_PRICE_LISTS) {
+    const plId = createdLists[pl.key].id;
+    const lineId = createdLists[pl.key].productLineId;
+    for (const item of pl.items) {
+      const upcId = item.upcCode ? upcMap.get(item.upcCode) ?? null : null;
+      if (upcId) linkedUpcCount += 1;
+      bpPayload.push({
+        brand_id: brandId,
+        product_line_id: lineId,
+        universal_product_id: upcId,
+        brand_product_name: item.name,
+        brand_sku: item.sku,
+        category_id: categories[item.categoryKey],
+        size: item.size,
+        specification: item.spec,
+        unit: item.unit,
+        is_active: 1,
+      });
+      pliRefs.push({ plId, price: item.price });
+    }
+  }
+
+  const insertedBps = await insertManyDocs('brand_products', bpPayload);
+  await insertManyDocs(
+    'price_list_items',
+    insertedBps.map((bp, idx) => ({
+      price_list_id: pliRefs[idx].plId,
+      brand_product_id: bp.id,
+      list_price: pliRefs[idx].price,
+    }))
+  );
+
+  const placeholderLine = await col('brand_product_lines').findOne({ brand_id: brandId, name: 'uPVC Pipes & Fittings' });
+  if (placeholderLine) {
+    const usedCount =
+      (await col('brand_products').countDocuments({ product_line_id: placeholderLine.id })) +
+      (await col('price_lists').countDocuments({ product_line_id: placeholderLine.id }));
+    if (usedCount === 0) {
+      await deleteDocs('brand_product_lines', { id: placeholderLine.id });
+    }
+  }
+
+  return {
+    brandId,
+    totalItems: insertedBps.length,
+    linkedUpcCount,
+    priceLists: Object.values(createdLists),
   };
-
-  if (!manageTransaction) {
-    return runSync();
-  }
-
-  db.exec('BEGIN');
-  try {
-    const result = runSync();
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
 }

@@ -1,3 +1,5 @@
+import { col } from './db.js';
+
 export function roundMoney(n) {
   return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 }
@@ -6,16 +8,21 @@ export function roundMoney(n) {
  * Resolves current effective discount percentage for (customer_id, brand_id).
  * Customer-specific brand override takes precedence over brand default_discount_pct.
  */
-export function resolveCurrentDiscount(db, customerId, brandId) {
+export async function resolveCurrentDiscount(_db, customerId, brandId) {
+  const bId = Number(brandId);
   if (customerId) {
-    const custDisc = db
-      .prepare('SELECT discount_pct FROM customer_brand_discounts WHERE customer_id = ? AND brand_id = ?')
-      .get(customerId, brandId);
+    const custDisc = await col('customer_brand_discounts').findOne(
+      { customer_id: Number(customerId), brand_id: bId },
+      { projection: { _id: 0, discount_pct: 1 } }
+    );
     if (custDisc !== undefined && custDisc !== null) {
       return { discount_pct: Number(custDisc.discount_pct), source: 'customer_override' };
     }
   }
-  const brand = db.prepare('SELECT default_discount_pct FROM brands WHERE id = ?').get(brandId);
+  const brand = await col('brands').findOne(
+    { id: bId },
+    { projection: { _id: 0, default_discount_pct: 1 } }
+  );
   return { discount_pct: Number(brand?.default_discount_pct ?? 0), source: 'brand_default' };
 }
 
@@ -24,16 +31,21 @@ export function resolveCurrentDiscount(db, customerId, brandId) {
  * Uses price_list_customer_discounts snapshot if present for that version,
  * otherwise uses price_lists.default_discount_pct_snapshot.
  */
-export function resolveHistoricalDiscount(db, priceListId, customerId) {
+export async function resolveHistoricalDiscount(_db, priceListId, customerId) {
+  const plId = Number(priceListId);
   if (customerId) {
-    const histCust = db
-      .prepare('SELECT discount_pct FROM price_list_customer_discounts WHERE price_list_id = ? AND customer_id = ?')
-      .get(priceListId, customerId);
+    const histCust = await col('price_list_customer_discounts').findOne(
+      { price_list_id: plId, customer_id: Number(customerId) },
+      { projection: { _id: 0, discount_pct: 1 } }
+    );
     if (histCust !== undefined && histCust !== null) {
       return { discount_pct: Number(histCust.discount_pct), source: 'historical_customer_snapshot' };
     }
   }
-  const pl = db.prepare('SELECT default_discount_pct_snapshot FROM price_lists WHERE id = ?').get(priceListId);
+  const pl = await col('price_lists').findOne(
+    { id: plId },
+    { projection: { _id: 0, default_discount_pct_snapshot: 1 } }
+  );
   return { discount_pct: Number(pl?.default_discount_pct_snapshot ?? 0), source: 'historical_brand_snapshot' };
 }
 

@@ -146,11 +146,15 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
 
   async function toggleUserActive(u: User) {
     setErr('');
-    await apiFetch(`/api/auth/users/${u.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({ is_active: u.is_active ? 0 : 1 }),
-    });
-    loadUsersAndRoles();
+    try {
+      await apiFetch(`/api/auth/users/${u.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ is_active: u.is_active ? 0 : 1 }),
+      });
+      await loadUsersAndRoles();
+    } catch (e: any) {
+      setErr(e.message);
+    }
   }
 
   function openNewRoleModal() {
@@ -218,6 +222,8 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
       onCompanyUpdated();
     } catch (e: any) {
       setErr(e.message);
+    } finally {
+      e.target.value = '';
     }
   }
 
@@ -610,29 +616,29 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div className="bg-white p-6 rounded-xl border border-slate-200 space-y-3">
               <h3 className="font-semibold text-slate-900 flex items-center gap-2">
-                <Download className="w-5 h-5 text-navy-800" /> Download Local Database Backup
+                <Download className="w-5 h-5 text-navy-800" /> Download MongoDB JSON Backup
               </h3>
               <p className="text-xs text-slate-500">
-                Exports a complete consistent SQLite snapshot (.db) containing all brands, universal codes, historical price lists, invoices, quotations, customers, and audit logs.
+                Exports a complete consistent JSON snapshot (.json) containing all brands, universal codes, historical price lists, invoices, quotations, customers, loyalty records, supplier ledgers, and audit logs.
               </p>
               <button
                 onClick={() => downloadWithAuth('/api/admin/backup-db')}
                 className="inline-flex items-center gap-2 bg-navy-800 hover:bg-navy-900 text-white px-4 py-2.5 rounded-lg text-sm font-medium cursor-pointer"
               >
-                <Download className="w-4 h-4" /> Download .db Backup
+                <Download className="w-4 h-4" /> Download .json Backup
               </button>
             </div>
 
             <div className="bg-white p-6 rounded-xl border border-slate-200 space-y-3">
               <h3 className="font-semibold text-slate-900 flex items-center gap-2">
-                <Upload className="w-5 h-5 text-amber-700" /> Restore From Local Backup (.db)
+                <Upload className="w-5 h-5 text-amber-700" /> Restore From JSON Backup (.json)
               </h3>
               <p className="text-xs text-slate-500">
-                Upload a previously exported ALHRSH `.db` backup file to restore system state.
+                Upload a previously exported ALHRSH `.json` backup file to restore MongoDB state.
               </p>
               <label className="inline-flex items-center gap-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-4 py-2.5 rounded-lg text-sm font-medium cursor-pointer">
-                <Upload className="w-4 h-4" /> Choose Backup File (.db)
-                <input type="file" accept=".db" onChange={handleRestoreDb} className="hidden" />
+                <Upload className="w-4 h-4" /> Choose Backup File (.json)
+                <input type="file" accept=".json,application/json" onChange={handleRestoreDb} className="hidden" />
               </label>
             </div>
           </div>

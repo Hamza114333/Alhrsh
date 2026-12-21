@@ -1,4 +1,4 @@
-import { getDb, logAudit } from '../db.js';
+import { col, findAll, insertDoc, logAudit, updateDoc, updateManyDocs, deleteDocs, escapeRegex } from '../db.js';
 import { createToken, hashPassword, needsRehash, verifyPassword } from '../auth.js';
 import { getSessionUser } from '../middleware.js';
 import { AVAILABLE_PERMISSIONS, normalizePermissions, resolveRolePermissions } from '../permissions.js';
@@ -58,13 +58,12 @@ function clearSessionCookie(req, res) {
   });
 }
 
-export function login(req, res) {
+export async function login(req, res) {
   try {
     const { username, password } = req.body || {};
     if (!username || !password) {
       return res.status(400).json({ error: 'Username / Plumber ID and password are required' });
     }
-    const db = getDb();
     const identifier = String(username).trim();
     const rateKey = getRateLimitKey(req, identifier);
     const blockedMsg = checkLoginRateLimit(rateKey);
@@ -72,16 +71,17 @@ export function login(req, res) {
       return res.status(429).json({ error: blockedMsg });
     }
 
-    let user = db.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)').get(identifier);
+    const idRegex = { $regex: `^${escapeRegex(identifier)}$`, $options: 'i' };
+    let user = await col('users').findOne({ username: idRegex });
     if (!user) {
-      user = db
-        .prepare(
-          `SELECT u.* FROM users u
-           JOIN plumbers p ON p.user_id = u.id
-           WHERE UPPER(p.plumber_code) = UPPER(?) OR UPPER(p.referral_code) = UPPER(?)`
-        )
-        .get(identifier, identifier);
+      const plumber = await col('plumbers').findOne({
+        $or: [{ plumber_code: idRegex }, { referral_code: idRegex }],
+      });
+      if (plumber?.user_id) {
+        user = await col('users').findOne({ id: plumber.user_id });
+      }
     }
+
     if (!user || !user.is_active || !verifyPassword(password, user.password_hash)) {
       recordLoginFailure(rateKey);
       return res.status(401).json({ error: 'Invalid credentials or inactive user' });
@@ -89,7 +89,7 @@ export function login(req, res) {
 
     loginAttempts.delete(rateKey);
     if (needsRehash(user.password_hash)) {
-      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), user.id);
+      await updateDoc('users', { id: user.id }, { password_hash: hashPassword(password) });
     }
 
     const token = createToken({
@@ -98,13 +98,16 @@ export function login(req, res) {
       role: user.role,
       tv: Number(user.token_version ?? 1),
     });
-    const permissions = resolveRolePermissions(db, user.role);
+    const permissions = await resolveRolePermissions(null, user.role);
     const plumberProfile =
       user.role === 'Plumber'
-        ? db.prepare('SELECT id, plumber_code, referral_code, membership_level, account_status FROM plumbers WHERE user_id = ?').get(user.id)
+        ? await col('plumbers').findOne(
+            { user_id: user.id },
+            { projection: { id: 1, plumber_code: 1, referral_code: 1, membership_level: 1, account_status: 1, _id: 0 } }
+          )
         : null;
 
-    logAudit(user, 'LOGIN', 'user', user.id, `User ${user.username} signed in`);
+    await logAudit(user, 'LOGIN', 'user', user.id, `User ${user.username} signed in`);
     setSessionCookie(req, res, token);
 
     return res.status(200).json({
@@ -137,16 +140,18 @@ export function logout(req, res) {
   }
 }
 
-export function getSession(req, res) {
+export async function getSession(req, res) {
   try {
-    const sessionUser = getSessionUser(req);
+    const sessionUser = await getSessionUser(req);
     if (!sessionUser) {
       return res.status(200).json({ authenticated: false, user: null });
     }
-    const db = getDb();
     const plumberProfile =
       sessionUser.role === 'Plumber'
-        ? db.prepare('SELECT id, plumber_code, referral_code, membership_level, account_status FROM plumbers WHERE user_id = ?').get(sessionUser.id)
+        ? await col('plumbers').findOne(
+            { user_id: sessionUser.id },
+            { projection: { id: 1, plumber_code: 1, referral_code: 1, membership_level: 1, account_status: 1, _id: 0 } }
+          )
         : null;
     return res.status(200).json({ authenticated: true, user: { ...sessionUser, plumber: plumberProfile || undefined } });
   } catch (err) {
@@ -156,12 +161,14 @@ export function getSession(req, res) {
   }
 }
 
-export function getMe(req, res) {
+export async function getMe(req, res) {
   try {
-    const db = getDb();
     const plumberProfile =
       req.user.role === 'Plumber'
-        ? db.prepare('SELECT id, plumber_code, referral_code, membership_level, account_status FROM plumbers WHERE user_id = ?').get(req.user.id)
+        ? await col('plumbers').findOne(
+            { user_id: req.user.id },
+            { projection: { id: 1, plumber_code: 1, referral_code: 1, membership_level: 1, account_status: 1, _id: 0 } }
+          )
         : null;
     return res.status(200).json({ user: { ...req.user, plumber: plumberProfile || undefined } });
   } catch (err) {
@@ -171,23 +178,21 @@ export function getMe(req, res) {
   }
 }
 
-export function changePassword(req, res) {
+export async function changePassword(req, res) {
   try {
     const { current_password, new_password } = req.body || {};
     if (!current_password || !new_password || String(new_password).length < 6) {
       return res.status(400).json({ error: 'Valid current password and new password (min 6 chars) required' });
     }
-    const db = getDb();
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    const user = await col('users').findOne({ id: Number(req.user.id) });
     if (!user || !verifyPassword(current_password, user.password_hash)) {
       return res.status(400).json({ error: 'Current password is incorrect' });
     }
     const nextTv = Number(user.token_version ?? 1) + 1;
-    db.prepare('UPDATE users SET password_hash = ?, token_version = ? WHERE id = ?').run(
-      hashPassword(new_password),
-      nextTv,
-      req.user.id
-    );
+    await updateDoc('users', { id: user.id }, {
+      password_hash: hashPassword(new_password),
+      token_version: nextTv,
+    });
     const refreshedToken = createToken({
       id: user.id,
       username: user.username,
@@ -195,7 +200,7 @@ export function changePassword(req, res) {
       tv: nextTv,
     });
     setSessionCookie(req, res, refreshedToken);
-    logAudit(req.user, 'PASSWORD_CHANGE', 'user', req.user.id, `Changed password for ${req.user.username}`);
+    await logAudit(req.user, 'PASSWORD_CHANGE', 'user', req.user.id, `Changed password for ${req.user.username}`);
     return res.status(200).json({ ok: true, token: refreshedToken });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Password change failed' });
@@ -204,16 +209,16 @@ export function changePassword(req, res) {
   }
 }
 
-export function listRoles(_req, res) {
+export async function listRoles(_req, res) {
   try {
-    const db = getDb();
-    const rows = db
-      .prepare(
-        `SELECT r.*, (SELECT COUNT(*) FROM users u WHERE u.role = r.name) AS user_count
-         FROM roles r
-         ORDER BY r.is_system DESC, r.name ASC`
-      )
-      .all();
+    const [rows, users] = await Promise.all([
+      findAll('roles', {}, { is_system: -1, name: 1 }),
+      findAll('users', {}),
+    ]);
+    const countByRole = new Map();
+    for (const u of users) {
+      countByRole.set(u.role, (countByRole.get(u.role) || 0) + 1);
+    }
     const roles = rows.map((r) => {
       let perms = [];
       try {
@@ -227,7 +232,7 @@ export function listRoles(_req, res) {
         description: r.description || '',
         permissions: r.name === 'Admin' ? AVAILABLE_PERMISSIONS.map((p) => p.key) : perms,
         is_system: r.is_system,
-        user_count: r.user_count,
+        user_count: countByRole.get(r.name) || 0,
         created_at: r.created_at,
       };
     });
@@ -239,25 +244,27 @@ export function listRoles(_req, res) {
   }
 }
 
-export function createRole(req, res) {
+export async function createRole(req, res) {
   try {
     const { name, description, permissions } = req.body || {};
     const cleanName = (name || '').trim();
     if (!cleanName || cleanName.length < 2) {
       return res.status(400).json({ error: 'Role name must be at least 2 characters' });
     }
-    const db = getDb();
-    const exists = db.prepare('SELECT id FROM roles WHERE LOWER(name) = LOWER(?)').get(cleanName);
+    const exists = await col('roles').findOne({ name: { $regex: `^${escapeRegex(cleanName)}$`, $options: 'i' } });
     if (exists) {
       return res.status(409).json({ error: 'A role with this name already exists' });
     }
     const cleanPerms = normalizePermissions(permissions);
-    const info = db
-      .prepare('INSERT INTO roles (name, description, permissions_json, is_system) VALUES (?, ?, ?, 0)')
-      .run(cleanName, (description || '').trim(), JSON.stringify(cleanPerms));
+    const created = await insertDoc('roles', {
+      name: cleanName,
+      description: (description || '').trim(),
+      permissions_json: JSON.stringify(cleanPerms),
+      is_system: 0,
+    });
 
-    logAudit(req.user, 'CREATE_ROLE', 'role', info.lastInsertRowid, `Created role ${cleanName}`, cleanPerms);
-    return res.status(201).json({ id: info.lastInsertRowid });
+    await logAudit(req.user, 'CREATE_ROLE', 'role', created.id, `Created role ${cleanName}`, cleanPerms);
+    return res.status(201).json({ id: created.id });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to create role' });
   } finally {
@@ -265,13 +272,11 @@ export function createRole(req, res) {
   }
 }
 
-export function updateRole(req, res) {
-  const { id } = req.params;
-  const { name, description, permissions } = req.body || {};
-  const db = getDb();
-  let inTx = false;
+export async function updateRole(req, res) {
   try {
-    const target = db.prepare('SELECT * FROM roles WHERE id = ?').get(id);
+    const id = Number(req.params.id);
+    const { name, description, permissions } = req.body || {};
+    const target = await col('roles').findOne({ id });
     if (!target) return res.status(404).json({ error: 'Role not found' });
     if (target.name === 'Admin') {
       return res.status(400).json({ error: 'Admin role permissions cannot be restricted' });
@@ -282,54 +287,46 @@ export function updateRole(req, res) {
       return res.status(400).json({ error: 'Valid role name is required' });
     }
     if (nextName !== target.name) {
-      const dup = db.prepare('SELECT id FROM roles WHERE LOWER(name) = LOWER(?) AND id != ?').get(nextName, id);
+      const dup = await col('roles').findOne({
+        name: { $regex: `^${escapeRegex(nextName)}$`, $options: 'i' },
+        id: { $ne: id },
+      });
       if (dup) return res.status(409).json({ error: 'Another role with this name already exists' });
     }
 
     const nextPerms = Array.isArray(permissions) ? normalizePermissions(permissions) : JSON.parse(target.permissions_json || '[]');
-
-    db.exec('BEGIN');
-    inTx = true;
-    db.prepare(
-      `UPDATE roles SET name = ?, description = ?, permissions_json = ?, updated_at = datetime('now') WHERE id = ?`
-    ).run(nextName, description !== undefined ? String(description).trim() : target.description, JSON.stringify(nextPerms), id);
+    await updateDoc('roles', { id }, {
+      name: nextName,
+      description: description !== undefined ? String(description).trim() : target.description,
+      permissions_json: JSON.stringify(nextPerms),
+    });
 
     if (nextName !== target.name) {
-      db.prepare('UPDATE users SET role = ? WHERE role = ?').run(nextName, target.name);
+      await updateManyDocs('users', { role: target.name }, { role: nextName });
     }
-    logAudit(req.user, 'UPDATE_ROLE', 'role', id, `Updated role ${nextName}`, nextPerms);
-    db.exec('COMMIT');
-    inTx = false;
+    await logAudit(req.user, 'UPDATE_ROLE', 'role', id, `Updated role ${nextName}`, nextPerms);
     return res.status(200).json({ ok: true });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to update role' });
   } finally {
     // Update role finalized
   }
 }
 
-export function deleteRole(req, res) {
+export async function deleteRole(req, res) {
   try {
-    const { id } = req.params;
-    const db = getDb();
-    const target = db.prepare('SELECT * FROM roles WHERE id = ?').get(id);
+    const id = Number(req.params.id);
+    const target = await col('roles').findOne({ id });
     if (!target) return res.status(404).json({ error: 'Role not found' });
     if (target.is_system) return res.status(400).json({ error: 'Built-in system roles cannot be deleted' });
 
-    const inUse = db.prepare('SELECT COUNT(*) AS c FROM users WHERE role = ?').get(target.name).c;
+    const inUse = await col('users').countDocuments({ role: target.name });
     if (inUse > 0) {
       return res.status(400).json({ error: `Cannot delete "${target.name}" because ${inUse} user(s) currently have this role. Reassign them first.` });
     }
 
-    db.prepare('DELETE FROM roles WHERE id = ?').run(id);
-    logAudit(req.user, 'DELETE_ROLE', 'role', id, `Deleted role ${target.name}`);
+    await deleteDocs('roles', { id });
+    await logAudit(req.user, 'DELETE_ROLE', 'role', id, `Deleted role ${target.name}`);
     return res.status(200).json({ ok: true });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to delete role' });
@@ -338,16 +335,18 @@ export function deleteRole(req, res) {
   }
 }
 
-export function listUsers(_req, res) {
+export async function listUsers(_req, res) {
   try {
-    const db = getDb();
-    const users = db
-      .prepare('SELECT id, username, full_name, email, role, is_active, created_at FROM users ORDER BY id')
-      .all()
-      .map((u) => ({
+    const rawUsers = await col('users')
+      .find({}, { projection: { id: 1, username: 1, full_name: 1, email: 1, role: 1, is_active: 1, created_at: 1, _id: 0 } })
+      .sort({ id: 1 })
+      .toArray();
+    const users = await Promise.all(
+      rawUsers.map(async (u) => ({
         ...u,
-        permissions: resolveRolePermissions(db, u.role),
-      }));
+        permissions: await resolveRolePermissions(null, u.role),
+      }))
+    );
     return res.status(200).json({ users });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to list users' });
@@ -356,7 +355,7 @@ export function listUsers(_req, res) {
   }
 }
 
-export function createUser(req, res) {
+export async function createUser(req, res) {
   try {
     const { username, full_name, email, password, role } = req.body || {};
     if (!username || !full_name || !password || !role) {
@@ -365,20 +364,25 @@ export function createUser(req, res) {
     if (String(password).length < 6) {
       return res.status(400).json({ error: 'Password must be at least 6 characters' });
     }
-    const db = getDb();
-    const roleRow = db.prepare('SELECT name FROM roles WHERE name = ?').get(String(role).trim());
+    const roleRow = await col('roles').findOne({ name: String(role).trim() });
     if (!roleRow) {
       return res.status(400).json({ error: 'Selected role does not exist' });
     }
-    const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username.trim());
+    const exists = await col('users').findOne({ username: username.trim() });
     if (exists) return res.status(409).json({ error: 'Username already exists' });
 
-    const info = db
-      .prepare('INSERT INTO users (username, full_name, email, password_hash, role) VALUES (?, ?, ?, ?, ?)')
-      .run(username.trim(), full_name.trim(), (email || '').trim(), hashPassword(password), roleRow.name);
+    const created = await insertDoc('users', {
+      username: username.trim(),
+      full_name: full_name.trim(),
+      email: (email || '').trim(),
+      password_hash: hashPassword(password),
+      role: roleRow.name,
+      is_active: 1,
+      token_version: 1,
+    });
 
-    logAudit(req.user, 'CREATE_USER', 'user', info.lastInsertRowid, `Created user ${username} (${roleRow.name})`);
-    return res.status(201).json({ id: info.lastInsertRowid });
+    await logAudit(req.user, 'CREATE_USER', 'user', created.id, `Created user ${username} (${roleRow.name})`);
+    return res.status(201).json({ id: created.id });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to create user' });
   } finally {
@@ -386,50 +390,40 @@ export function createUser(req, res) {
   }
 }
 
-export function updateUser(req, res) {
+export async function updateUser(req, res) {
   try {
-    const { id } = req.params;
+    const id = Number(req.params.id);
     const { full_name, email, role, is_active, password } = req.body || {};
-    const db = getDb();
-    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    const target = await col('users').findOne({ id });
     if (!target) return res.status(404).json({ error: 'User not found' });
 
     let nextRole = target.role;
     if (role !== undefined && role !== null && role !== '') {
-      const roleRow = db.prepare('SELECT name FROM roles WHERE name = ?').get(String(role).trim());
+      const roleRow = await col('roles').findOne({ name: String(role).trim() });
       if (!roleRow) return res.status(400).json({ error: 'Selected role does not exist' });
       nextRole = roleRow.name;
     }
+
+    const nextActive = is_active !== undefined ? (is_active ? 1 : 0) : target.is_active;
+    const fields = {
+      full_name: full_name ?? target.full_name,
+      email: email ?? target.email,
+      role: nextRole,
+      is_active: nextActive,
+    };
 
     if (password) {
       if (String(password).length < 6) {
         return res.status(400).json({ error: 'Password must be at least 6 characters' });
       }
-      db.prepare(
-        'UPDATE users SET full_name = ?, email = ?, role = ?, is_active = ?, password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?'
-      ).run(
-        full_name ?? target.full_name,
-        email ?? target.email,
-        nextRole,
-        is_active !== undefined ? (is_active ? 1 : 0) : target.is_active,
-        hashPassword(password),
-        id
-      );
-    } else {
-      const nextActive = is_active !== undefined ? (is_active ? 1 : 0) : target.is_active;
-      const bumpVersion = nextActive === 0 || nextRole !== target.role ? 1 : 0;
-      db.prepare(
-        'UPDATE users SET full_name = ?, email = ?, role = ?, is_active = ?, token_version = COALESCE(token_version, 1) + ? WHERE id = ?'
-      ).run(
-        full_name ?? target.full_name,
-        email ?? target.email,
-        nextRole,
-        nextActive,
-        bumpVersion,
-        id
-      );
+      fields.password_hash = hashPassword(password);
+      fields.token_version = Number(target.token_version ?? 1) + 1;
+    } else if (nextActive === 0 || nextRole !== target.role) {
+      fields.token_version = Number(target.token_version ?? 1) + 1;
     }
-    logAudit(req.user, 'UPDATE_USER', 'user', id, `Updated user ${target.username} (${nextRole})`);
+
+    await updateDoc('users', { id }, fields);
+    await logAudit(req.user, 'UPDATE_USER', 'user', id, `Updated user ${target.username} (${nextRole})`);
     return res.status(200).json({ ok: true });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to update user' });

@@ -1,5 +1,5 @@
 import express from 'express';
-import { getDb, logAudit } from '../db.js';
+import { col, insertDoc, logAudit, nowSqlDate, todayDate, updateDoc } from '../db.js';
 import { hashPassword } from '../auth.js';
 import { requireAuth, requirePermission, requireRole } from '../middleware.js';
 import { roundMoney } from '../pricingHelper.js';
@@ -8,22 +8,38 @@ import { getMembershipTierInfo, MEMBERSHIP_TIERS, recalculatePlumberLoyalty } fr
 const router = express.Router();
 
 // Lookup active plumbers for Billing / Invoice referral attribution
-router.get('/plumbers/lookup', requireAuth, requirePermission('create_invoices', 'manage_loyalty'), (req, res) => {
+router.get('/plumbers/lookup', requireAuth, requirePermission('create_invoices', 'manage_loyalty'), async (req, res) => {
   try {
-    const db = getDb();
     const q = (req.query.q || '').trim().toLowerCase();
-    let sql = `
-      SELECT id, plumber_code, referral_code, full_name, mobile_number, membership_level, account_status
-      FROM plumbers
-      WHERE account_status = 'Active'
-    `;
-    const params = [];
+    let rows = await col('plumbers')
+      .find(
+        { account_status: 'Active' },
+        {
+          projection: {
+            _id: 0,
+            id: 1,
+            plumber_code: 1,
+            referral_code: 1,
+            full_name: 1,
+            mobile_number: 1,
+            membership_level: 1,
+            account_status: 1,
+          },
+        }
+      )
+      .sort({ plumber_code: 1 })
+      .toArray();
+
     if (q) {
-      sql += ` AND (LOWER(plumber_code) LIKE ? OR LOWER(referral_code) LIKE ? OR LOWER(full_name) LIKE ? OR LOWER(mobile_number) LIKE ?)`;
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+      rows = rows.filter(
+        (p) =>
+          (p.plumber_code || '').toLowerCase().includes(q) ||
+          (p.referral_code || '').toLowerCase().includes(q) ||
+          (p.full_name || '').toLowerCase().includes(q) ||
+          (p.mobile_number || '').toLowerCase().includes(q)
+      );
     }
-    sql += ' ORDER BY plumber_code ASC';
-    return res.status(200).json({ plumbers: db.prepare(sql).all(...params) });
+    return res.status(200).json({ plumbers: rows });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to lookup plumbers' });
   } finally {
@@ -32,20 +48,18 @@ router.get('/plumbers/lookup', requireAuth, requirePermission('create_invoices',
 });
 
 // Admin Dashboard Overview & Charts
-router.get('/dashboard', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
+router.get('/dashboard', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
   try {
-    const db = getDb();
     const { date_from, date_to, month, year, membership_level } = req.query;
+    const plumberFilter = membership_level && membership_level !== 'All' ? { membership_level } : {};
 
-    const plumberWhere = [];
-    const plumberParams = [];
-    if (membership_level && membership_level !== 'All') {
-      plumberWhere.push('p.membership_level = ?');
-      plumberParams.push(membership_level);
-    }
-    const plumberFilterSql = plumberWhere.length ? `WHERE ${plumberWhere.join(' AND ')}` : '';
+    const [allPlumbers, allSales, allRedemptions] = await Promise.all([
+      col('plumbers').find(plumberFilter, { projection: { _id: 0 } }).toArray(),
+      col('referred_sales').find({}, { projection: { _id: 0 } }).sort({ invoice_date: 1, id: 1 }).toArray(),
+      col('reward_redemptions').find({}, { projection: { _id: 0 } }).toArray(),
+    ]);
 
-    const allPlumbers = db.prepare(`SELECT * FROM plumbers p ${plumberFilterSql}`).all(...plumberParams);
+    const plumberMap = new Map(allPlumbers.map((p) => [p.id, p]));
     const filteredPlumberIds = new Set(allPlumbers.map((p) => p.id));
 
     const totalRegisteredPlumbers = allPlumbers.length;
@@ -53,41 +67,24 @@ router.get('/dashboard', requireAuth, requirePermission('manage_loyalty'), (req,
     const totalPointsRedeemed = allPlumbers.reduce((s, p) => s + Number(p.redeemed_points || 0), 0);
     const totalOutstandingPoints = allPlumbers.reduce((s, p) => s + Math.max(0, Number(p.available_points || 0)), 0);
 
-    // Build sale filter SQL
-    const saleWhere = [];
-    const saleParams = [];
-    if (date_from) {
-      saleWhere.push('rs.invoice_date >= ?');
-      saleParams.push(date_from);
-    }
-    if (date_to) {
-      saleWhere.push('rs.invoice_date <= ?');
-      saleParams.push(date_to);
-    }
-    if (year) {
-      saleWhere.push("strftime('%Y', rs.invoice_date) = ?");
-      saleParams.push(String(year));
-    }
-    if (month) {
-      const mStr = String(month).padStart(2, '0');
-      saleWhere.push("strftime('%m', rs.invoice_date) = ?");
-      saleParams.push(mStr);
-    }
-    if (membership_level && membership_level !== 'All') {
-      saleWhere.push('p.membership_level = ?');
-      saleParams.push(membership_level);
-    }
+    const mStr = month ? String(month).padStart(2, '0') : '';
+    const yStr = year ? String(year) : '';
 
-    const saleFilterSql = saleWhere.length ? `WHERE ${saleWhere.join(' AND ')}` : '';
-    const salesRows = db
-      .prepare(
-        `SELECT rs.*, p.full_name AS plumber_name, p.membership_level
-         FROM referred_sales rs
-         JOIN plumbers p ON p.id = rs.plumber_id
-         ${saleFilterSql}
-         ORDER BY rs.invoice_date ASC, rs.id ASC`
-      )
-      .all(...saleParams);
+    const salesRows = allSales
+      .filter((rs) => {
+        const p = plumberMap.get(rs.plumber_id);
+        if (!p) return false;
+        const d = String(rs.invoice_date || '');
+        if (date_from && d < String(date_from)) return false;
+        if (date_to && d > String(date_to)) return false;
+        if (yStr && !d.startsWith(yStr)) return false;
+        if (mStr && d.slice(5, 7) !== mStr) return false;
+        return true;
+      })
+      .map((rs) => {
+        const p = plumberMap.get(rs.plumber_id);
+        return { ...rs, plumber_name: p?.full_name || '', membership_level: p?.membership_level || 'Bronze' };
+      });
 
     const qualifyingSales = salesRows.filter((s) => s.transaction_status === 'Verified' && s.payment_status === 'Paid');
     const totalReferredSales = roundMoney(qualifyingSales.reduce((s, r) => s + Number(r.eligible_sales_amount || 0), 0));
@@ -99,50 +96,27 @@ router.get('/dashboard', requireAuth, requirePermission('manage_loyalty'), (req,
       if (key) distinctCustomers.add(key);
     }
 
-    // Redemptions filtered by membership level & dates
-    const redWhere = ["rr.status = 'Approved'"];
-    const redParams = [];
-    if (membership_level && membership_level !== 'All') {
-      redWhere.push('p.membership_level = ?');
-      redParams.push(membership_level);
-    }
-    if (date_from) {
-      redWhere.push('date(rr.reviewed_at) >= ?');
-      redParams.push(date_from);
-    }
-    if (date_to) {
-      redWhere.push('date(rr.reviewed_at) <= ?');
-      redParams.push(date_to);
-    }
-    if (year) {
-      redWhere.push("strftime('%Y', COALESCE(rr.reviewed_at, rr.requested_at)) = ?");
-      redParams.push(String(year));
-    }
-    if (month) {
-      redWhere.push("strftime('%m', COALESCE(rr.reviewed_at, rr.requested_at)) = ?");
-      redParams.push(String(month).padStart(2, '0'));
-    }
-
-    const approvedRedemptions = db
-      .prepare(
-        `SELECT rr.*, p.full_name AS plumber_name
-         FROM reward_redemptions rr
-         JOIN plumbers p ON p.id = rr.plumber_id
-         WHERE ${redWhere.join(' AND ')}`
-      )
-      .all(...redParams);
+    const approvedRedemptions = allRedemptions
+      .filter((rr) => {
+        if (rr.status !== 'Approved') return false;
+        const p = plumberMap.get(rr.plumber_id);
+        if (!p) return false;
+        const revDate = String(rr.reviewed_at || '').slice(0, 10);
+        const effDate = String(rr.reviewed_at || rr.requested_at || '');
+        if (date_from && (!revDate || revDate < String(date_from))) return false;
+        if (date_to && (!revDate || revDate > String(date_to))) return false;
+        if (yStr && !effDate.startsWith(yStr)) return false;
+        if (mStr && effDate.slice(5, 7) !== mStr) return false;
+        return true;
+      })
+      .map((rr) => ({ ...rr, plumber_name: plumberMap.get(rr.plumber_id)?.full_name || '' }));
 
     const totalRewardsRedeemedCount = approvedRedemptions.length;
     const totalRewardsRedeemedValue = roundMoney(approvedRedemptions.reduce((s, r) => s + Number(r.reward_value || 0), 0));
 
-    const pendingVerificationsCount = db
-      .prepare("SELECT COUNT(*) AS c FROM referred_sales WHERE transaction_status = 'Pending'")
-      .get().c;
-    const pendingRedemptionsCount = db
-      .prepare("SELECT COUNT(*) AS c FROM reward_redemptions WHERE status = 'Pending'")
-      .get().c;
+    const pendingVerificationsCount = allSales.filter((s) => s.transaction_status === 'Pending').length;
+    const pendingRedemptionsCount = allRedemptions.filter((r) => r.status === 'Pending').length;
 
-    // Chart 1 & 2: Monthly Referred Sales & Monthly Points Distribution
     const monthlyMap = new Map();
     for (const s of qualifyingSales) {
       const ym = (s.invoice_date || '').slice(0, 7);
@@ -165,11 +139,10 @@ router.get('/dashboard', requireAuth, requirePermission('manage_loyalty'), (req,
     }
     const monthlySeries = Array.from(monthlyMap.values()).sort((a, b) => a.month.localeCompare(b.month));
 
-    // Chart 3: New Plumber Registrations by Month
     const regMap = new Map();
     for (const p of allPlumbers) {
-      if (year && !String(p.registration_date || '').startsWith(String(year))) continue;
-      if (month && String(p.registration_date || '').slice(5, 7) !== String(month).padStart(2, '0')) continue;
+      if (yStr && !String(p.registration_date || '').startsWith(yStr)) continue;
+      if (mStr && String(p.registration_date || '').slice(5, 7) !== mStr) continue;
       const ym = (p.registration_date || '').slice(0, 7);
       if (!ym) continue;
       regMap.set(ym, (regMap.get(ym) || 0) + 1);
@@ -178,7 +151,6 @@ router.get('/dashboard', requireAuth, requirePermission('manage_loyalty'), (req,
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([m, count]) => ({ month: m, count }));
 
-    // Chart 4: Top Performing Plumbers (respecting sales filter when applied, or lifetime)
     const topMap = new Map();
     for (const p of allPlumbers) {
       topMap.set(p.id, {
@@ -215,7 +187,6 @@ router.get('/dashboard', requireAuth, requirePermission('manage_loyalty'), (req,
       .sort((a, b) => b.sales - a.sales)
       .slice(0, 6);
 
-    // Chart 5: Membership Level Distribution
     const tierCounts = { Bronze: 0, Silver: 0, Gold: 0, Platinum: 0 };
     for (const p of allPlumbers) {
       if (tierCounts[p.membership_level] !== undefined) tierCounts[p.membership_level] += 1;
@@ -255,46 +226,54 @@ router.get('/dashboard', requireAuth, requirePermission('manage_loyalty'), (req,
 });
 
 // List all plumbers with search, filters, and sorting
-router.get('/plumbers', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
+router.get('/plumbers', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
   try {
-    const db = getDb();
     const q = (req.query.q || '').trim().toLowerCase();
     const level = req.query.level || '';
     const status = req.query.status || '';
     const sort = req.query.sort || 'sales_desc';
 
-    let sql = `
-      SELECT p.*, u.username,
-        (SELECT COUNT(*) FROM reward_redemptions rr WHERE rr.plumber_id = p.id AND rr.status = 'Pending') AS pending_redemptions
-      FROM plumbers p
-      LEFT JOIN users u ON u.id = p.user_id
-      WHERE 1=1
-    `;
-    const params = [];
+    const filter = {};
+    if (level && level !== 'All') filter.membership_level = level;
+    if (status && status !== 'All') filter.account_status = status;
+
+    const [rawPlumbers, users, pendingReds] = await Promise.all([
+      col('plumbers').find(filter, { projection: { _id: 0 } }).toArray(),
+      col('users').find({}, { projection: { _id: 0, id: 1, username: 1 } }).toArray(),
+      col('reward_redemptions').find({ status: 'Pending' }, { projection: { _id: 0, plumber_id: 1 } }).toArray(),
+    ]);
+
+    const userMap = new Map(users.map((u) => [u.id, u.username]));
+    const pendMap = new Map();
+    for (const rr of pendingReds) {
+      pendMap.set(rr.plumber_id, (pendMap.get(rr.plumber_id) || 0) + 1);
+    }
+
+    let plumbers = rawPlumbers.map((p) => ({
+      ...p,
+      username: p.user_id ? userMap.get(p.user_id) || null : null,
+      pending_redemptions: pendMap.get(p.id) || 0,
+    }));
 
     if (q) {
-      sql += ` AND (LOWER(p.full_name) LIKE ? OR LOWER(p.mobile_number) LIKE ? OR LOWER(p.plumber_code) LIKE ? OR LOWER(p.referral_code) LIKE ?)`;
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
-    }
-    if (level && level !== 'All') {
-      sql += ' AND p.membership_level = ?';
-      params.push(level);
-    }
-    if (status && status !== 'All') {
-      sql += ' AND p.account_status = ?';
-      params.push(status);
+      plumbers = plumbers.filter(
+        (p) =>
+          (p.full_name || '').toLowerCase().includes(q) ||
+          (p.mobile_number || '').toLowerCase().includes(q) ||
+          (p.plumber_code || '').toLowerCase().includes(q) ||
+          (p.referral_code || '').toLowerCase().includes(q)
+      );
     }
 
-    const sortSqlMap = {
-      sales_desc: 'p.lifetime_referred_sales DESC, p.id DESC',
-      points_desc: 'p.available_points DESC, p.total_earned_points DESC',
-      earned_desc: 'p.total_earned_points DESC',
-      newest: 'p.registration_date DESC, p.id DESC',
-      code_asc: 'p.plumber_code ASC',
+    const sorters = {
+      sales_desc: (a, b) => Number(b.lifetime_referred_sales || 0) - Number(a.lifetime_referred_sales || 0) || b.id - a.id,
+      points_desc: (a, b) => Number(b.available_points || 0) - Number(a.available_points || 0) || Number(b.total_earned_points || 0) - Number(a.total_earned_points || 0),
+      earned_desc: (a, b) => Number(b.total_earned_points || 0) - Number(a.total_earned_points || 0),
+      newest: (a, b) => String(b.registration_date || '').localeCompare(String(a.registration_date || '')) || b.id - a.id,
+      code_asc: (a, b) => String(a.plumber_code || '').localeCompare(String(b.plumber_code || '')),
     };
-    sql += ` ORDER BY ${sortSqlMap[sort] || sortSqlMap.sales_desc}`;
+    plumbers.sort(sorters[sort] || sorters.sales_desc);
 
-    const plumbers = db.prepare(sql).all(...params);
     return res.status(200).json({ plumbers });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to load plumbers' });
@@ -304,9 +283,7 @@ router.get('/plumbers', requireAuth, requirePermission('manage_loyalty'), (req, 
 });
 
 // Create new plumber + portal login account
-router.post('/plumbers', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
-  const db = getDb();
-  let inTx = false;
+router.post('/plumbers', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
   try {
     const {
       full_name,
@@ -330,20 +307,23 @@ router.post('/plumbers', requireAuth, requirePermission('manage_loyalty'), (req,
     }
 
     const cleanUsername = String(username).trim().toLowerCase();
-    if (db.prepare('SELECT id FROM users WHERE LOWER(username) = ?').get(cleanUsername)) {
+    const allUsers = await col('users').find({}, { projection: { _id: 0, id: 1, username: 1 } }).toArray();
+    if (allUsers.some((u) => String(u.username || '').toLowerCase() === cleanUsername)) {
       return res.status(409).json({ error: 'Login username already exists' });
     }
 
-    // Auto-generate unique PLB-10XX and REF-10XX if omitted
-    const maxRow = db.prepare("SELECT COUNT(*) AS c FROM plumbers").get();
-    let seq = 1001 + Number(maxRow.c || 0);
+    const allPlumbers = await col('plumbers').find({}, { projection: { _id: 0, id: 1, plumber_code: 1, referral_code: 1 } }).toArray();
+    const existingCodes = new Set(allPlumbers.map((p) => String(p.plumber_code || '').toUpperCase()));
+    const existingRefs = new Set(allPlumbers.map((p) => String(p.referral_code || '').toUpperCase()));
+
+    let seq = 1001 + allPlumbers.length;
     let nextCode = (plumber_code || '').trim().toUpperCase();
     if (!nextCode) {
-      while (db.prepare('SELECT id FROM plumbers WHERE UPPER(plumber_code) = ?').get(`PLB-${seq}`)) {
+      while (existingCodes.has(`PLB-${seq}`)) {
         seq++;
       }
       nextCode = `PLB-${seq}`;
-    } else if (db.prepare('SELECT id FROM plumbers WHERE UPPER(plumber_code) = ?').get(nextCode)) {
+    } else if (existingCodes.has(nextCode)) {
       return res.status(409).json({ error: `Plumber ID ${nextCode} already exists` });
     }
 
@@ -351,72 +331,61 @@ router.post('/plumbers', requireAuth, requirePermission('manage_loyalty'), (req,
     if (!nextRef) {
       const suffix = nextCode.replace(/^PLB-?/i, '') || String(seq);
       nextRef = `REF-${suffix}`;
-      while (db.prepare('SELECT id FROM plumbers WHERE UPPER(referral_code) = ?').get(nextRef)) {
+      while (existingRefs.has(nextRef)) {
         nextRef = `${nextRef}-${Math.floor(Math.random() * 90 + 10)}`;
       }
-    } else if (db.prepare('SELECT id FROM plumbers WHERE UPPER(referral_code) = ?').get(nextRef)) {
+    } else if (existingRefs.has(nextRef)) {
       return res.status(409).json({ error: `Referral code ${nextRef} already exists` });
     }
 
     const finalStatus = ['Active', 'Inactive', 'Suspended'].includes(account_status) ? account_status : 'Active';
+    const now = nowSqlDate();
 
-    db.exec('BEGIN');
-    inTx = true;
-    const userInfo = db
-      .prepare(
-        `INSERT INTO users (username, full_name, email, password_hash, role, is_active)
-         VALUES (?, ?, ?, ?, 'Plumber', ?)`
-      )
-      .run(
-        cleanUsername,
-        full_name.trim(),
-        `${cleanUsername}@plumber.alhrsh.pk`,
-        hashPassword(password),
-        finalStatus === 'Active' ? 1 : 0
-      );
+    const { id: userId } = await insertDoc('users', {
+      username: cleanUsername,
+      full_name: full_name.trim(),
+      email: `${cleanUsername}@plumber.alhrsh.pk`,
+      password_hash: hashPassword(password),
+      role: 'Plumber',
+      is_active: finalStatus === 'Active' ? 1 : 0,
+      created_at: now,
+    });
 
-    const plumberInfo = db
-      .prepare(
-        `INSERT INTO plumbers (
-          user_id, plumber_code, referral_code, full_name, mobile_number, address,
-          profile_picture, registration_date, account_status, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        userInfo.lastInsertRowid,
-        nextCode,
-        nextRef,
-        full_name.trim(),
-        mobile_number.trim(),
-        (address || '').trim(),
-        (profile_picture || '').trim(),
-        registration_date || new Date().toISOString().slice(0, 10),
-        finalStatus,
-        (notes || '').trim()
-      );
+    const { id: plumberId } = await insertDoc('plumbers', {
+      user_id: userId,
+      plumber_code: nextCode,
+      referral_code: nextRef,
+      full_name: full_name.trim(),
+      mobile_number: mobile_number.trim(),
+      address: (address || '').trim(),
+      profile_picture: (profile_picture || '').trim(),
+      registration_date: registration_date || todayDate(),
+      account_status: finalStatus,
+      membership_level: 'Bronze',
+      lifetime_referred_sales: 0,
+      total_earned_points: 0,
+      available_points: 0,
+      redeemed_points: 0,
+      carry_forward_sales: 0,
+      referred_customers_count: 0,
+      notes: (notes || '').trim(),
+      created_at: now,
+      updated_at: now,
+    });
 
-    logAudit(
+    await logAudit(
       req.user,
       'CREATE_PLUMBER',
       'plumber',
-      plumberInfo.lastInsertRowid,
+      plumberId,
       `Registered plumber ${full_name.trim()} (${nextCode} / ${nextRef})`
     );
-    db.exec('COMMIT');
-    inTx = false;
     return res.status(201).json({
-      id: Number(plumberInfo.lastInsertRowid),
+      id: Number(plumberId),
       plumber_code: nextCode,
       referral_code: nextRef,
     });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to register plumber' });
   } finally {
     // Create plumber finalized
@@ -597,49 +566,35 @@ function buildPlumberAnalytics(transactions, redemptions) {
 }
 
 // Individual plumber profile
-router.get('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
+router.get('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
   try {
-    const { id } = req.params;
-    const db = getDb();
-    const plumber = db
-      .prepare(
-        `SELECT p.*, u.username
-         FROM plumbers p
-         LEFT JOIN users u ON u.id = p.user_id
-         WHERE p.id = ?`
-      )
-      .get(id);
-    if (!plumber) return res.status(404).json({ error: 'Plumber not found' });
+    const id = Number(req.params.id);
+    const rawPlumber = await col('plumbers').findOne({ id }, { projection: { _id: 0 } });
+    if (!rawPlumber) return res.status(404).json({ error: 'Plumber not found' });
 
-    const transactions = db
-      .prepare(
-        `SELECT rs.*, u.full_name AS verified_by_name
-         FROM referred_sales rs
-         LEFT JOIN users u ON u.id = rs.verified_by
-         WHERE rs.plumber_id = ?
-         ORDER BY rs.invoice_date DESC, rs.id DESC`
-      )
-      .all(id);
+    const [userRow, rawTransactions, rawRedemptions, ledger, users, milestones] = await Promise.all([
+      rawPlumber.user_id ? col('users').findOne({ id: rawPlumber.user_id }, { projection: { _id: 0, username: 1 } }) : null,
+      col('referred_sales').find({ plumber_id: id }, { projection: { _id: 0 } }).sort({ invoice_date: -1, id: -1 }).toArray(),
+      col('reward_redemptions').find({ plumber_id: id }, { projection: { _id: 0 } }).sort({ requested_at: -1, id: -1 }).toArray(),
+      col('points_ledger').find({ plumber_id: id }, { projection: { _id: 0 } }).sort({ created_at: -1, id: -1 }).limit(100).toArray(),
+      col('users').find({}, { projection: { _id: 0, id: 1, full_name: 1 } }).toArray(),
+      col('reward_milestones').find({}, { projection: { _id: 0, id: 1, title: 1 } }).toArray(),
+    ]);
 
-    const redemptions = db
-      .prepare(
-        `SELECT rr.*, rm.title AS milestone_title, u.full_name AS reviewed_by_name
-         FROM reward_redemptions rr
-         JOIN reward_milestones rm ON rm.id = rr.milestone_id
-         LEFT JOIN users u ON u.id = rr.reviewed_by
-         WHERE rr.plumber_id = ?
-         ORDER BY rr.requested_at DESC, rr.id DESC`
-      )
-      .all(id);
+    const plumber = { ...rawPlumber, username: userRow?.username || null };
+    const userMap = new Map(users.map((u) => [u.id, u.full_name]));
+    const milestoneMap = new Map(milestones.map((m) => [m.id, m.title]));
 
-    const ledger = db
-      .prepare(
-        `SELECT * FROM points_ledger
-         WHERE plumber_id = ?
-         ORDER BY created_at DESC, id DESC
-         LIMIT 100`
-      )
-      .all(id);
+    const transactions = rawTransactions.map((t) => ({
+      ...t,
+      verified_by_name: t.verified_by ? userMap.get(t.verified_by) || null : null,
+    }));
+
+    const redemptions = rawRedemptions.map((r) => ({
+      ...r,
+      milestone_title: milestoneMap.get(r.milestone_id) || '',
+      reviewed_by_name: r.reviewed_by ? userMap.get(r.reviewed_by) || null : null,
+    }));
 
     const nowMonth = new Date().toISOString().slice(0, 7);
     const currentMonthSales = roundMoney(
@@ -687,19 +642,16 @@ router.get('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), (r
 });
 
 // Strict Admin-only endpoint for plumber sales analytics (month-wise & year-wise)
-router.get('/plumbers/:id/analytics', requireAuth, requireRole('Admin'), (req, res) => {
+router.get('/plumbers/:id/analytics', requireAuth, requireRole('Admin'), async (req, res) => {
   try {
-    const { id } = req.params;
-    const db = getDb();
-    const plumber = db.prepare('SELECT id, plumber_code, full_name FROM plumbers WHERE id = ?').get(id);
+    const id = Number(req.params.id);
+    const plumber = await col('plumbers').findOne({ id }, { projection: { _id: 0, id: 1, plumber_code: 1, full_name: 1 } });
     if (!plumber) return res.status(404).json({ error: 'Plumber not found' });
 
-    const transactions = db
-      .prepare('SELECT * FROM referred_sales WHERE plumber_id = ? ORDER BY invoice_date DESC, id DESC')
-      .all(id);
-    const redemptions = db
-      .prepare('SELECT * FROM reward_redemptions WHERE plumber_id = ? ORDER BY requested_at DESC, id DESC')
-      .all(id);
+    const [transactions, redemptions] = await Promise.all([
+      col('referred_sales').find({ plumber_id: id }, { projection: { _id: 0 } }).sort({ invoice_date: -1, id: -1 }).toArray(),
+      col('reward_redemptions').find({ plumber_id: id }, { projection: { _id: 0 } }).sort({ requested_at: -1, id: -1 }).toArray(),
+    ]);
 
     return res.status(200).json({
       plumber,
@@ -713,13 +665,11 @@ router.get('/plumbers/:id/analytics', requireAuth, requireRole('Admin'), (req, r
 });
 
 // Edit plumber details
-router.put('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
-  const { id } = req.params;
+router.put('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
+  const id = Number(req.params.id);
   const { full_name, mobile_number, address, profile_picture, account_status, notes, new_password } = req.body || {};
-  const db = getDb();
-  let inTx = false;
   try {
-    const existing = db.prepare('SELECT * FROM plumbers WHERE id = ?').get(id);
+    const existing = await col('plumbers').findOne({ id }, { projection: { _id: 0 } });
     if (!existing) return res.status(404).json({ error: 'Plumber not found' });
 
     const nextStatus = account_status && ['Active', 'Inactive', 'Suspended'].includes(account_status)
@@ -730,51 +680,33 @@ router.put('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), (r
       return res.status(400).json({ error: 'New password must be at least 6 characters' });
     }
 
-    db.exec('BEGIN');
-    inTx = true;
-    db.prepare(
-      `UPDATE plumbers
-       SET full_name = ?, mobile_number = ?, address = ?, profile_picture = ?, account_status = ?, notes = ?, updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(
-      full_name !== undefined ? full_name.trim() : existing.full_name,
-      mobile_number !== undefined ? mobile_number.trim() : existing.mobile_number,
-      address !== undefined ? address.trim() : existing.address,
-      profile_picture !== undefined ? profile_picture : existing.profile_picture,
-      nextStatus,
-      notes !== undefined ? notes : existing.notes,
-      id
+    const nextFullName = full_name !== undefined ? full_name.trim() : existing.full_name;
+    await updateDoc(
+      'plumbers',
+      { id },
+      {
+        full_name: nextFullName,
+        mobile_number: mobile_number !== undefined ? mobile_number.trim() : existing.mobile_number,
+        address: address !== undefined ? address.trim() : existing.address,
+        profile_picture: profile_picture !== undefined ? profile_picture : existing.profile_picture,
+        account_status: nextStatus,
+        notes: notes !== undefined ? notes : existing.notes,
+        updated_at: nowSqlDate(),
+      }
     );
 
     if (existing.user_id) {
-      if (new_password) {
-        db.prepare('UPDATE users SET full_name = ?, is_active = ?, password_hash = ? WHERE id = ?').run(
-          full_name !== undefined ? full_name.trim() : existing.full_name,
-          nextStatus === 'Active' ? 1 : 0,
-          hashPassword(new_password),
-          existing.user_id
-        );
-      } else {
-        db.prepare('UPDATE users SET full_name = ?, is_active = ? WHERE id = ?').run(
-          full_name !== undefined ? full_name.trim() : existing.full_name,
-          nextStatus === 'Active' ? 1 : 0,
-          existing.user_id
-        );
-      }
+      const userPatch = {
+        full_name: nextFullName,
+        is_active: nextStatus === 'Active' ? 1 : 0,
+      };
+      if (new_password) userPatch.password_hash = hashPassword(new_password);
+      await updateDoc('users', { id: existing.user_id }, userPatch);
     }
 
-    logAudit(req.user, 'UPDATE_PLUMBER', 'plumber', id, `Updated plumber ${existing.plumber_code} (${nextStatus})`);
-    db.exec('COMMIT');
-    inTx = false;
+    await logAudit(req.user, 'UPDATE_PLUMBER', 'plumber', id, `Updated plumber ${existing.plumber_code} (${nextStatus})`);
     return res.status(200).json({ ok: true });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to update plumber' });
   } finally {
     // Update plumber finalized
@@ -782,36 +714,23 @@ router.put('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), (r
 });
 
 // Quick activate / suspend / deactivate plumber account
-router.patch('/plumbers/:id/status', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
-  const { id } = req.params;
+router.patch('/plumbers/:id/status', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
+  const id = Number(req.params.id);
   const { account_status } = req.body || {};
-  const db = getDb();
-  let inTx = false;
   try {
     if (!['Active', 'Inactive', 'Suspended'].includes(account_status)) {
       return res.status(400).json({ error: 'Valid account_status (Active, Inactive, Suspended) is required' });
     }
-    const existing = db.prepare('SELECT * FROM plumbers WHERE id = ?').get(id);
+    const existing = await col('plumbers').findOne({ id }, { projection: { _id: 0 } });
     if (!existing) return res.status(404).json({ error: 'Plumber not found' });
 
-    db.exec('BEGIN');
-    inTx = true;
-    db.prepare("UPDATE plumbers SET account_status = ?, updated_at = datetime('now') WHERE id = ?").run(account_status, id);
+    await updateDoc('plumbers', { id }, { account_status, updated_at: nowSqlDate() });
     if (existing.user_id) {
-      db.prepare('UPDATE users SET is_active = ? WHERE id = ?').run(account_status === 'Active' ? 1 : 0, existing.user_id);
+      await updateDoc('users', { id: existing.user_id }, { is_active: account_status === 'Active' ? 1 : 0 });
     }
-    logAudit(req.user, 'STATUS_PLUMBER', 'plumber', id, `Changed status of ${existing.plumber_code} to ${account_status}`);
-    db.exec('COMMIT');
-    inTx = false;
+    await logAudit(req.user, 'STATUS_PLUMBER', 'plumber', id, `Changed status of ${existing.plumber_code} to ${account_status}`);
     return res.status(200).json({ ok: true, account_status });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to update plumber status' });
   } finally {
     // Plumber status update finalized
@@ -819,9 +738,8 @@ router.patch('/plumbers/:id/status', requireAuth, requirePermission('manage_loya
 });
 
 // ==================== REFERRED SALES & INVOICES ====================
-router.get('/sales', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
+router.get('/sales', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
   try {
-    const db = getDb();
     const q = (req.query.q || '').trim().toLowerCase();
     const plumberId = req.query.plumber_id || '';
     const paymentStatus = req.query.payment_status || '';
@@ -829,42 +747,44 @@ router.get('/sales', requireAuth, requirePermission('manage_loyalty'), (req, res
     const dateFrom = req.query.date_from || '';
     const dateTo = req.query.date_to || '';
 
-    let sql = `
-      SELECT rs.*, p.full_name AS plumber_name, p.membership_level, u.full_name AS verified_by_name
-      FROM referred_sales rs
-      JOIN plumbers p ON p.id = rs.plumber_id
-      LEFT JOIN users u ON u.id = rs.verified_by
-      WHERE 1=1
-    `;
-    const params = [];
+    const filter = {};
+    if (plumberId) filter.plumber_id = Number(plumberId);
+    if (paymentStatus && paymentStatus !== 'All') filter.payment_status = paymentStatus;
+    if (txStatus && txStatus !== 'All') filter.transaction_status = txStatus;
 
+    const [rawSales, plumbers, users] = await Promise.all([
+      col('referred_sales').find(filter, { projection: { _id: 0 } }).sort({ invoice_date: -1, id: -1 }).toArray(),
+      col('plumbers').find({}, { projection: { _id: 0, id: 1, full_name: 1, membership_level: 1 } }).toArray(),
+      col('users').find({}, { projection: { _id: 0, id: 1, full_name: 1 } }).toArray(),
+    ]);
+
+    const plumberMap = new Map(plumbers.map((p) => [p.id, p]));
+    const userMap = new Map(users.map((u) => [u.id, u.full_name]));
+
+    let sales = rawSales.map((rs) => {
+      const p = plumberMap.get(rs.plumber_id);
+      return {
+        ...rs,
+        plumber_name: p?.full_name || '',
+        membership_level: p?.membership_level || 'Bronze',
+        verified_by_name: rs.verified_by ? userMap.get(rs.verified_by) || null : null,
+      };
+    });
+
+    if (dateFrom) sales = sales.filter((s) => String(s.invoice_date || '') >= String(dateFrom));
+    if (dateTo) sales = sales.filter((s) => String(s.invoice_date || '') <= String(dateTo));
     if (q) {
-      sql += ` AND (LOWER(rs.invoice_number) LIKE ? OR LOWER(rs.customer_name) LIKE ? OR LOWER(rs.customer_mobile) LIKE ? OR LOWER(rs.plumber_code_snapshot) LIKE ? OR LOWER(p.full_name) LIKE ?)`;
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
-    }
-    if (plumberId) {
-      sql += ' AND rs.plumber_id = ?';
-      params.push(Number(plumberId));
-    }
-    if (paymentStatus && paymentStatus !== 'All') {
-      sql += ' AND rs.payment_status = ?';
-      params.push(paymentStatus);
-    }
-    if (txStatus && txStatus !== 'All') {
-      sql += ' AND rs.transaction_status = ?';
-      params.push(txStatus);
-    }
-    if (dateFrom) {
-      sql += ' AND rs.invoice_date >= ?';
-      params.push(dateFrom);
-    }
-    if (dateTo) {
-      sql += ' AND rs.invoice_date <= ?';
-      params.push(dateTo);
+      sales = sales.filter(
+        (s) =>
+          (s.invoice_number || '').toLowerCase().includes(q) ||
+          (s.customer_name || '').toLowerCase().includes(q) ||
+          (s.customer_mobile || '').toLowerCase().includes(q) ||
+          (s.plumber_code_snapshot || '').toLowerCase().includes(q) ||
+          (s.plumber_name || '').toLowerCase().includes(q)
+      );
     }
 
-    sql += ' ORDER BY rs.invoice_date DESC, rs.id DESC';
-    return res.status(200).json({ sales: db.prepare(sql).all(...params) });
+    return res.status(200).json({ sales });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to load referred sales' });
   } finally {
@@ -872,9 +792,7 @@ router.get('/sales', requireAuth, requirePermission('manage_loyalty'), (req, res
   }
 });
 
-router.post('/sales', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
-  const db = getDb();
-  let inTx = false;
+router.post('/sales', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
   try {
     const {
       invoice_number,
@@ -900,12 +818,13 @@ router.post('/sales', requireAuth, requirePermission('manage_loyalty'), (req, re
 
     let plumber = null;
     if (plumber_id) {
-      plumber = db.prepare('SELECT * FROM plumbers WHERE id = ?').get(plumber_id);
+      plumber = await col('plumbers').findOne({ id: Number(plumber_id) }, { projection: { _id: 0 } });
     } else if (plumber_code) {
       const cleanCode = String(plumber_code).trim().toUpperCase();
-      plumber = db
-        .prepare('SELECT * FROM plumbers WHERE UPPER(plumber_code) = ? OR UPPER(referral_code) = ?')
-        .get(cleanCode, cleanCode);
+      plumber = await col('plumbers').findOne(
+        { $or: [{ plumber_code: cleanCode }, { referral_code: cleanCode }] },
+        { projection: { _id: 0 } }
+      );
     }
 
     if (!plumber) return res.status(404).json({ error: 'Selected plumber / referral code not found' });
@@ -914,7 +833,8 @@ router.post('/sales', requireAuth, requirePermission('manage_loyalty'), (req, re
     }
 
     const cleanInv = String(invoice_number).trim();
-    if (db.prepare('SELECT id FROM referred_sales WHERE LOWER(invoice_number) = LOWER(?)').get(cleanInv)) {
+    const existingAll = await col('referred_sales').find({}, { projection: { _id: 0, id: 1, invoice_number: 1 } }).toArray();
+    if (existingAll.some((r) => String(r.invoice_number || '').toLowerCase() === cleanInv.toLowerCase())) {
       return res.status(409).json({ error: `Invoice ${cleanInv} already has a referral recorded. One invoice can only be assigned to one plumber.` });
     }
 
@@ -926,63 +846,53 @@ router.post('/sales', requireAuth, requirePermission('manage_loyalty'), (req, re
 
     const payStatus = ['Unpaid', 'Partial', 'Paid'].includes(payment_status) ? payment_status : 'Unpaid';
     const txStatus = verify_now ? 'Verified' : 'Pending';
+    const now = nowSqlDate();
 
-    db.exec('BEGIN');
-    inTx = true;
-    const info = db
-      .prepare(
-        `INSERT INTO referred_sales (
-          invoice_number, invoice_date, customer_name, customer_mobile, is_genuine_referral,
-          plumber_id, plumber_code_snapshot, referral_code_snapshot,
-          total_invoice_amount, eligible_sales_amount, payment_status, transaction_status,
-          notes, verified_by, verified_at, created_by
-        ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        cleanInv,
-        invoice_date || new Date().toISOString().slice(0, 10),
-        customer_name.trim(),
-        (customer_mobile || '').trim(),
-        plumber.id,
-        plumber.plumber_code,
-        plumber.referral_code,
-        totalAmt,
-        eligibleAmt,
-        payStatus,
-        txStatus,
-        (notes || '').trim(),
-        verify_now ? req.user.id : null,
-        verify_now ? new Date().toISOString().slice(0, 19).replace('T', ' ') : null,
-        req.user.id
-      );
+    const { id: saleId } = await insertDoc('referred_sales', {
+      invoice_id: null,
+      invoice_number: cleanInv,
+      invoice_date: invoice_date || todayDate(),
+      customer_id: null,
+      customer_name: customer_name.trim(),
+      customer_mobile: (customer_mobile || '').trim(),
+      is_genuine_referral: 1,
+      plumber_id: plumber.id,
+      plumber_code_snapshot: plumber.plumber_code,
+      referral_code_snapshot: plumber.referral_code,
+      total_invoice_amount: totalAmt,
+      eligible_sales_amount: eligibleAmt,
+      returned_amount: 0,
+      return_notes: '',
+      returned_at: null,
+      payment_status: payStatus,
+      transaction_status: txStatus,
+      points_earned: 0,
+      notes: (notes || '').trim(),
+      verified_by: verify_now ? req.user.id : null,
+      verified_at: verify_now ? now : null,
+      created_by: req.user.id,
+      created_at: now,
+      updated_at: now,
+    });
 
-    const updatedPlumber = recalculatePlumberLoyalty(db, plumber.id, req.user);
-    logAudit(
+    const updatedPlumber = await recalculatePlumberLoyalty(null, plumber.id, req.user);
+    await logAudit(
       req.user,
       'CREATE_REFERRED_SALE',
       'referred_sale',
-      info.lastInsertRowid,
+      saleId,
       `Recorded referred sale ${cleanInv} for ${plumber.plumber_code} (Eligible: Rs. ${eligibleAmt}, ${payStatus}, ${txStatus})`
     );
-    db.exec('COMMIT');
-    inTx = false;
-    return res.status(201).json({ id: Number(info.lastInsertRowid), plumber: updatedPlumber });
+    return res.status(201).json({ id: Number(saleId), plumber: updatedPlumber });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to record referred sale' });
   } finally {
     // Create referred sale finalized
   }
 });
 
-router.put('/sales/:id', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
-  const { id } = req.params;
+router.put('/sales/:id', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
+  const id = Number(req.params.id);
   const {
     customer_name,
     customer_mobile,
@@ -994,10 +904,8 @@ router.put('/sales/:id', requireAuth, requirePermission('manage_loyalty'), (req,
     notes,
   } = req.body || {};
 
-  const db = getDb();
-  let inTx = false;
   try {
-    const existing = db.prepare('SELECT * FROM referred_sales WHERE id = ?').get(id);
+    const existing = await col('referred_sales').findOne({ id }, { projection: { _id: 0 } });
     if (!existing) return res.status(404).json({ error: 'Referred sale record not found' });
 
     const nextTotal = total_invoice_amount !== undefined ? roundMoney(Number(total_invoice_amount)) : existing.total_invoice_amount;
@@ -1010,123 +918,103 @@ router.put('/sales/:id', requireAuth, requirePermission('manage_loyalty'), (req,
     const nextTx = transaction_status && ['Pending', 'Verified', 'Cancelled', 'Returned'].includes(transaction_status)
       ? transaction_status
       : existing.transaction_status;
+    const now = nowSqlDate();
 
-    db.exec('BEGIN');
-    inTx = true;
-    db.prepare(
-      `UPDATE referred_sales
-       SET customer_name = ?, customer_mobile = ?, invoice_date = ?,
-           total_invoice_amount = ?, eligible_sales_amount = ?,
-           payment_status = ?, transaction_status = ?, notes = ?,
-           verified_by = CASE WHEN ? = 'Verified' AND verified_by IS NULL THEN ? ELSE verified_by END,
-           verified_at = CASE WHEN ? = 'Verified' AND verified_at IS NULL THEN datetime('now') ELSE verified_at END,
-           updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(
-      customer_name !== undefined ? customer_name.trim() : existing.customer_name,
-      customer_mobile !== undefined ? customer_mobile.trim() : existing.customer_mobile,
-      invoice_date || existing.invoice_date,
-      nextTotal,
-      nextEligible,
-      nextPay,
-      nextTx,
-      notes !== undefined ? notes : existing.notes,
-      nextTx,
-      req.user.id,
-      nextTx,
-      id
+    await updateDoc(
+      'referred_sales',
+      { id },
+      {
+        customer_name: customer_name !== undefined ? customer_name.trim() : existing.customer_name,
+        customer_mobile: customer_mobile !== undefined ? customer_mobile.trim() : existing.customer_mobile,
+        invoice_date: invoice_date || existing.invoice_date,
+        total_invoice_amount: nextTotal,
+        eligible_sales_amount: nextEligible,
+        payment_status: nextPay,
+        transaction_status: nextTx,
+        notes: notes !== undefined ? notes : existing.notes,
+        verified_by: nextTx === 'Verified' && !existing.verified_by ? req.user.id : existing.verified_by,
+        verified_at: nextTx === 'Verified' && !existing.verified_at ? now : existing.verified_at,
+        updated_at: now,
+      }
     );
 
-    // Sync payment status back to linked ALHRSH invoice if linked
     if (existing.invoice_id && nextPay !== existing.payment_status) {
-      const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(existing.invoice_id);
+      const inv = await col('invoices').findOne({ id: existing.invoice_id }, { projection: { _id: 0 } });
       if (inv) {
         const nextPaidAmt = nextPay === 'Paid' ? inv.grand_total : nextPay === 'Unpaid' ? 0 : inv.paid_amount;
-        db.prepare('UPDATE invoices SET payment_status = ?, paid_amount = ?, referral_verified = ? WHERE id = ?').run(
-          nextPay,
-          nextPaidAmt,
-          nextTx === 'Verified' ? 1 : 0,
-          existing.invoice_id
+        await updateDoc(
+          'invoices',
+          { id: existing.invoice_id },
+          {
+            payment_status: nextPay,
+            paid_amount: nextPaidAmt,
+            referral_verified: nextTx === 'Verified' ? 1 : 0,
+          }
         );
       }
     } else if (existing.invoice_id) {
-      db.prepare('UPDATE invoices SET referral_verified = ?, eligible_sales_amount = ? WHERE id = ?').run(
-        nextTx === 'Verified' ? 1 : 0,
-        nextEligible,
-        existing.invoice_id
+      await updateDoc(
+        'invoices',
+        { id: existing.invoice_id },
+        {
+          referral_verified: nextTx === 'Verified' ? 1 : 0,
+          eligible_sales_amount: nextEligible,
+        }
       );
     }
 
-    const updatedPlumber = recalculatePlumberLoyalty(db, existing.plumber_id, req.user);
-    logAudit(req.user, 'UPDATE_REFERRED_SALE', 'referred_sale', id, `Updated ${existing.invoice_number} (${nextPay} / ${nextTx})`);
-    db.exec('COMMIT');
-    inTx = false;
+    const updatedPlumber = await recalculatePlumberLoyalty(null, existing.plumber_id, req.user);
+    await logAudit(req.user, 'UPDATE_REFERRED_SALE', 'referred_sale', id, `Updated ${existing.invoice_number} (${nextPay} / ${nextTx})`);
     return res.status(200).json({ ok: true, plumber: updatedPlumber });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to update referred sale' });
   } finally {
     // Update referred sale finalized
   }
 });
 
-router.post('/sales/:id/verify', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
-  const { id } = req.params;
-  const db = getDb();
-  let inTx = false;
+router.post('/sales/:id/verify', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
+  const id = Number(req.params.id);
   try {
-    const existing = db.prepare('SELECT * FROM referred_sales WHERE id = ?').get(id);
+    const existing = await col('referred_sales').findOne({ id }, { projection: { _id: 0 } });
     if (!existing) return res.status(404).json({ error: 'Referred sale not found' });
 
-    db.exec('BEGIN');
-    inTx = true;
-    db.prepare(
-      `UPDATE referred_sales
-       SET transaction_status = 'Verified', verified_by = ?, verified_at = datetime('now'), updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(req.user.id, id);
+    const now = nowSqlDate();
+    await updateDoc(
+      'referred_sales',
+      { id },
+      {
+        transaction_status: 'Verified',
+        verified_by: req.user.id,
+        verified_at: now,
+        updated_at: now,
+      }
+    );
 
     if (existing.invoice_id) {
-      db.prepare('UPDATE invoices SET referral_verified = 1 WHERE id = ?').run(existing.invoice_id);
+      await updateDoc('invoices', { id: existing.invoice_id }, { referral_verified: 1 });
     }
 
-    const updatedPlumber = recalculatePlumberLoyalty(db, existing.plumber_id, req.user);
-    logAudit(req.user, 'VERIFY_REFERRAL', 'referred_sale', id, `Verified referral on ${existing.invoice_number}`);
-    db.exec('COMMIT');
-    inTx = false;
+    const updatedPlumber = await recalculatePlumberLoyalty(null, existing.plumber_id, req.user);
+    await logAudit(req.user, 'VERIFY_REFERRAL', 'referred_sale', id, `Verified referral on ${existing.invoice_number}`);
     return res.status(200).json({ ok: true, plumber: updatedPlumber });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to verify referral' });
   } finally {
     // Verify referral finalized
   }
 });
 
-router.post('/sales/:id/partial-return', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
-  const { id } = req.params;
+router.post('/sales/:id/partial-return', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
+  const id = Number(req.params.id);
   const { return_amount, reason, return_date } = req.body || {};
-  const db = getDb();
-  let inTx = false;
   try {
     const amt = roundMoney(Number(return_amount || 0));
     if (!Number.isFinite(amt) || amt <= 0) {
       return res.status(400).json({ error: 'Return amount must be greater than 0' });
     }
 
-    const existing = db.prepare('SELECT * FROM referred_sales WHERE id = ?').get(id);
+    const existing = await col('referred_sales').findOne({ id }, { projection: { _id: 0 } });
     if (!existing) return res.status(404).json({ error: 'Referred sale not found' });
     if (existing.transaction_status === 'Cancelled') {
       return res.status(400).json({ error: 'Cannot record return on a cancelled invoice' });
@@ -1145,32 +1033,36 @@ router.post('/sales/:id/partial-return', requireAuth, requirePermission('manage_
     const nextEligible = roundMoney(Math.max(0, curEligible - amt));
     const nextReturnedTotal = roundMoney(Number(existing.returned_amount || 0) + amt);
     const nextStatus = nextEligible === 0 ? 'Returned' : existing.transaction_status;
-    const dateLabel = return_date ? String(return_date).slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const dateLabel = return_date ? String(return_date).slice(0, 10) : todayDate();
     const noteTag = `[Return ${dateLabel}: -${amt}${reason ? ` (${String(reason).trim()})` : ''}]`;
     const nextNotes = existing.notes ? `${existing.notes} | ${noteTag}` : noteTag;
+    const now = nowSqlDate();
 
-    db.exec('BEGIN');
-    inTx = true;
-    db.prepare(
-      `UPDATE referred_sales
-       SET eligible_sales_amount = ?,
-           returned_amount = ?,
-           transaction_status = ?,
-           notes = ?,
-           updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(nextEligible, nextReturnedTotal, nextStatus, nextNotes, id);
+    await updateDoc(
+      'referred_sales',
+      { id },
+      {
+        eligible_sales_amount: nextEligible,
+        returned_amount: nextReturnedTotal,
+        transaction_status: nextStatus,
+        notes: nextNotes,
+        updated_at: now,
+      }
+    );
 
     if (existing.invoice_id) {
-      db.prepare('UPDATE invoices SET eligible_sales_amount = ?, referral_verified = ? WHERE id = ?').run(
-        nextEligible,
-        nextEligible > 0 && nextStatus === 'Verified' ? 1 : 0,
-        existing.invoice_id
+      await updateDoc(
+        'invoices',
+        { id: existing.invoice_id },
+        {
+          eligible_sales_amount: nextEligible,
+          referral_verified: nextEligible > 0 && nextStatus === 'Verified' ? 1 : 0,
+        }
       );
     }
 
-    const updatedPlumber = recalculatePlumberLoyalty(db, existing.plumber_id, req.user);
-    logAudit(
+    const updatedPlumber = await recalculatePlumberLoyalty(null, existing.plumber_id, req.user);
+    await logAudit(
       req.user,
       'PARTIAL_GOODS_RETURN',
       'referred_sale',
@@ -1178,8 +1070,6 @@ router.post('/sales/:id/partial-return', requireAuth, requirePermission('manage_
       `Deducted Rs. ${amt} leftover goods return on ${existing.invoice_number} (Net eligible: Rs. ${nextEligible})`,
       { return_amount: amt, prev_eligible: curEligible, net_eligible: nextEligible, reason: reason || '' }
     );
-    db.exec('COMMIT');
-    inTx = false;
     return res.status(200).json({
       ok: true,
       returned_amount: amt,
@@ -1189,55 +1079,40 @@ router.post('/sales/:id/partial-return', requireAuth, requirePermission('manage_
       plumber: updatedPlumber,
     });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to record partial return' });
   } finally {
     // Partial return finalized
   }
 });
 
-router.post('/sales/:id/reverse', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
-  const { id } = req.params;
+router.post('/sales/:id/reverse', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
+  const id = Number(req.params.id);
   const { status, reason } = req.body || {};
   const nextStatus = status === 'Cancelled' ? 'Cancelled' : 'Returned';
 
-  const db = getDb();
-  let inTx = false;
   try {
-    const existing = db.prepare('SELECT * FROM referred_sales WHERE id = ?').get(id);
+    const existing = await col('referred_sales').findOne({ id }, { projection: { _id: 0 } });
     if (!existing) return res.status(404).json({ error: 'Referred sale not found' });
 
-    db.exec('BEGIN');
-    inTx = true;
-    db.prepare(
-      `UPDATE referred_sales
-       SET transaction_status = ?, notes = CASE WHEN ? != '' THEN ? ELSE notes END, updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(nextStatus, reason || '', reason ? `${existing.notes ? `${existing.notes} | ` : ''}${nextStatus}: ${reason}` : existing.notes, id);
+    const nextNotes = reason ? `${existing.notes ? `${existing.notes} | ` : ''}${nextStatus}: ${reason}` : existing.notes;
+    await updateDoc(
+      'referred_sales',
+      { id },
+      {
+        transaction_status: nextStatus,
+        notes: nextNotes,
+        updated_at: nowSqlDate(),
+      }
+    );
 
     if (existing.invoice_id) {
-      db.prepare('UPDATE invoices SET referral_verified = 0 WHERE id = ?').run(existing.invoice_id);
+      await updateDoc('invoices', { id: existing.invoice_id }, { referral_verified: 0 });
     }
 
-    const updatedPlumber = recalculatePlumberLoyalty(db, existing.plumber_id, req.user);
-    logAudit(req.user, 'REVERSE_REFERRAL_POINTS', 'referred_sale', id, `Marked ${existing.invoice_number} as ${nextStatus} and reversed points`);
-    db.exec('COMMIT');
-    inTx = false;
+    const updatedPlumber = await recalculatePlumberLoyalty(null, existing.plumber_id, req.user);
+    await logAudit(req.user, 'REVERSE_REFERRAL_POINTS', 'referred_sale', id, `Marked ${existing.invoice_number} as ${nextStatus} and reversed points`);
     return res.status(200).json({ ok: true, plumber: updatedPlumber });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to reverse referral points' });
   } finally {
     // Reverse referral finalized
@@ -1245,10 +1120,10 @@ router.post('/sales/:id/reverse', requireAuth, requirePermission('manage_loyalty
 });
 
 // ==================== MILESTONES & REDEMPTION APPROVALS ====================
-router.get('/milestones', requireAuth, requirePermission('manage_loyalty'), (_req, res) => {
+router.get('/milestones', requireAuth, requirePermission('manage_loyalty'), async (_req, res) => {
   try {
-    const db = getDb();
-    return res.status(200).json({ milestones: db.prepare('SELECT * FROM reward_milestones ORDER BY required_points ASC').all() });
+    const milestones = await col('reward_milestones').find({}, { projection: { _id: 0 } }).sort({ required_points: 1 }).toArray();
+    return res.status(200).json({ milestones });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to load reward milestones' });
   } finally {
@@ -1256,27 +1131,45 @@ router.get('/milestones', requireAuth, requirePermission('manage_loyalty'), (_re
   }
 });
 
-router.get('/redemptions', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
+router.get('/redemptions', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
   try {
-    const db = getDb();
     const status = req.query.status || '';
-    let sql = `
-      SELECT rr.*, rm.title AS milestone_title,
-        p.plumber_code, p.full_name AS plumber_name, p.mobile_number, p.membership_level, p.available_points,
-        u.full_name AS reviewed_by_name
-      FROM reward_redemptions rr
-      JOIN reward_milestones rm ON rm.id = rr.milestone_id
-      JOIN plumbers p ON p.id = rr.plumber_id
-      LEFT JOIN users u ON u.id = rr.reviewed_by
-      WHERE 1=1
-    `;
-    const params = [];
-    if (status && status !== 'All') {
-      sql += ' AND rr.status = ?';
-      params.push(status);
-    }
-    sql += ` ORDER BY CASE rr.status WHEN 'Pending' THEN 0 WHEN 'Approved' THEN 1 ELSE 2 END, rr.requested_at DESC`;
-    return res.status(200).json({ redemptions: db.prepare(sql).all(...params) });
+    const filter = status && status !== 'All' ? { status } : {};
+
+    const [rawReds, milestones, plumbers, users] = await Promise.all([
+      col('reward_redemptions').find(filter, { projection: { _id: 0 } }).toArray(),
+      col('reward_milestones').find({}, { projection: { _id: 0, id: 1, title: 1 } }).toArray(),
+      col('plumbers').find({}, { projection: { _id: 0, id: 1, plumber_code: 1, full_name: 1, mobile_number: 1, membership_level: 1, available_points: 1 } }).toArray(),
+      col('users').find({}, { projection: { _id: 0, id: 1, full_name: 1 } }).toArray(),
+    ]);
+
+    const mMap = new Map(milestones.map((m) => [m.id, m.title]));
+    const pMap = new Map(plumbers.map((p) => [p.id, p]));
+    const uMap = new Map(users.map((u) => [u.id, u.full_name]));
+
+    const statusRank = { Pending: 0, Approved: 1, Rejected: 2 };
+    const redemptions = rawReds
+      .map((rr) => {
+        const p = pMap.get(rr.plumber_id);
+        return {
+          ...rr,
+          milestone_title: mMap.get(rr.milestone_id) || '',
+          plumber_code: p?.plumber_code || '',
+          plumber_name: p?.full_name || '',
+          mobile_number: p?.mobile_number || '',
+          membership_level: p?.membership_level || 'Bronze',
+          available_points: p?.available_points || 0,
+          reviewed_by_name: rr.reviewed_by ? uMap.get(rr.reviewed_by) || null : null,
+        };
+      })
+      .sort((a, b) => {
+        const rA = statusRank[a.status] ?? 2;
+        const rB = statusRank[b.status] ?? 2;
+        if (rA !== rB) return rA - rB;
+        return String(b.requested_at || '').localeCompare(String(a.requested_at || ''));
+      });
+
+    return res.status(200).json({ redemptions });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to load redemptions' });
   } finally {
@@ -1284,23 +1177,21 @@ router.get('/redemptions', requireAuth, requirePermission('manage_loyalty'), (re
   }
 });
 
-router.post('/redemptions/:id/review', requireAuth, requirePermission('manage_loyalty'), (req, res) => {
-  const { id } = req.params;
+router.post('/redemptions/:id/review', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
+  const id = Number(req.params.id);
   const { action, admin_notes } = req.body || {};
-  const db = getDb();
-  let inTx = false;
   try {
     if (!['Approve', 'Reject'].includes(action)) {
       return res.status(400).json({ error: 'Action must be Approve or Reject' });
     }
 
-    const redemption = db.prepare('SELECT * FROM reward_redemptions WHERE id = ?').get(id);
+    const redemption = await col('reward_redemptions').findOne({ id }, { projection: { _id: 0 } });
     if (!redemption) return res.status(404).json({ error: 'Redemption request not found' });
     if (redemption.status !== 'Pending') {
       return res.status(400).json({ error: `This redemption request is already ${redemption.status}` });
     }
 
-    const plumber = db.prepare('SELECT * FROM plumbers WHERE id = ?').get(redemption.plumber_id);
+    const plumber = await col('plumbers').findOne({ id: redemption.plumber_id }, { projection: { _id: 0 } });
     if (!plumber) return res.status(404).json({ error: 'Plumber not found' });
 
     if (action === 'Approve' && Number(plumber.available_points) < Number(redemption.required_points)) {
@@ -1309,47 +1200,43 @@ router.post('/redemptions/:id/review', requireAuth, requirePermission('manage_lo
       });
     }
 
-    db.exec('BEGIN');
-    inTx = true;
     const nextStatus = action === 'Approve' ? 'Approved' : 'Rejected';
-    db.prepare(
-      `UPDATE reward_redemptions
-       SET status = ?, admin_notes = ?, reviewed_by = ?, reviewed_at = datetime('now')
-       WHERE id = ?`
-    ).run(nextStatus, (admin_notes || '').trim(), req.user.id, id);
+    const now = nowSqlDate();
+    await updateDoc(
+      'reward_redemptions',
+      { id },
+      {
+        status: nextStatus,
+        admin_notes: (admin_notes || '').trim(),
+        reviewed_by: req.user.id,
+        reviewed_at: now,
+      }
+    );
 
     if (action === 'Approve') {
-      db.prepare(
-        `INSERT INTO points_ledger (plumber_id, redemption_id, entry_type, points, eligible_amount, description, created_by)
-         VALUES (?, ?, 'REDEEM', ?, 0, ?, ?)`
-      ).run(
-        plumber.id,
-        id,
-        -Math.abs(Number(redemption.required_points)),
-        `Approved Rs. ${redemption.reward_value} shopping credit (${redemption.required_points} pts)`,
-        req.user.id
-      );
+      await insertDoc('points_ledger', {
+        plumber_id: plumber.id,
+        redemption_id: id,
+        referred_sale_id: null,
+        entry_type: 'REDEEM',
+        points: -Math.abs(Number(redemption.required_points)),
+        eligible_amount: 0,
+        description: `Approved Rs. ${redemption.reward_value} shopping credit (${redemption.required_points} pts)`,
+        created_by: req.user.id,
+        created_at: now,
+      });
     }
 
-    const updatedPlumber = recalculatePlumberLoyalty(db, plumber.id, req.user);
-    logAudit(
+    const updatedPlumber = await recalculatePlumberLoyalty(null, plumber.id, req.user);
+    await logAudit(
       req.user,
       action === 'Approve' ? 'APPROVE_REDEMPTION' : 'REJECT_REDEMPTION',
       'reward_redemption',
       id,
       `${nextStatus} redemption of ${redemption.required_points} pts (Rs. ${redemption.reward_value}) for ${plumber.plumber_code}`
     );
-    db.exec('COMMIT');
-    inTx = false;
     return res.status(200).json({ ok: true, status: nextStatus, plumber: updatedPlumber });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to review redemption' });
   } finally {
     // Review redemption finalized

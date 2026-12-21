@@ -236,23 +236,38 @@ export default function SupplierAccountPage({ company }: Props) {
 
   async function handleDeleteInvoice(inv: SupplierInvoice) {
     if (!activeSupplier || !confirm(`Delete Invoice #${inv.invoice_number}?`)) return;
-    await apiFetch(`/api/suppliers/${activeSupplier.id}/invoices/${inv.id}`, { method: 'DELETE' });
-    setMsg(`Deleted Invoice #${inv.invoice_number}.`);
-    await refreshSupplierData();
+    setError('');
+    try {
+      await apiFetch(`/api/suppliers/${activeSupplier.id}/invoices/${inv.id}`, { method: 'DELETE' });
+      setMsg(`Deleted Invoice #${inv.invoice_number}.`);
+      await refreshSupplierData();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to delete invoice.');
+    }
   }
 
   async function handleDeletePayment(p: SupplierPayment) {
     if (!activeSupplier || !confirm(`Delete ${p.payment_method} payment of ${formatCurrency(p.amount, sym)}?`)) return;
-    await apiFetch(`/api/suppliers/${activeSupplier.id}/payments/${p.id}`, { method: 'DELETE' });
-    setMsg('Payment deleted and audited.');
-    await refreshSupplierData();
+    setError('');
+    try {
+      await apiFetch(`/api/suppliers/${activeSupplier.id}/payments/${p.id}`, { method: 'DELETE' });
+      setMsg('Payment deleted and audited.');
+      await refreshSupplierData();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to delete payment.');
+    }
   }
 
   async function handleDeleteIncentive(inc: SupplierIncentive) {
     if (!activeSupplier || !confirm(`Delete incentive record of ${formatCurrency(inc.amount, sym)}?`)) return;
-    await apiFetch(`/api/suppliers/${activeSupplier.id}/incentives/${inc.id}`, { method: 'DELETE' });
-    setMsg('Incentive deleted.');
-    await refreshSupplierData();
+    setError('');
+    try {
+      await apiFetch(`/api/suppliers/${activeSupplier.id}/incentives/${inc.id}`, { method: 'DELETE' });
+      setMsg('Incentive deleted.');
+      await refreshSupplierData();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to delete incentive.');
+    }
   }
 
   async function handleReconcileToggle(
@@ -261,12 +276,17 @@ export default function SupplierAccountPage({ company }: Props) {
     payload: { verified?: boolean; reconciliation_status?: SupplierReconciliationStatus; reconciliation_notes?: string }
   ) {
     if (!activeSupplier) return;
-    await apiFetch(`/api/suppliers/${activeSupplier.id}/reconciliation/item`, {
-      method: 'POST',
-      body: JSON.stringify({ item_type: itemType, item_id: itemId, ...payload }),
-    });
-    setMsg('Ledger reconciliation updated.');
-    await refreshSupplierData();
+    setError('');
+    try {
+      await apiFetch(`/api/suppliers/${activeSupplier.id}/reconciliation/item`, {
+        method: 'POST',
+        body: JSON.stringify({ item_type: itemType, item_id: itemId, ...payload }),
+      });
+      setMsg('Ledger reconciliation updated.');
+      await refreshSupplierData();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to update ledger reconciliation.');
+    }
   }
 
   const k = useMemo(() => dash?.kpis || {}, [dash]);
@@ -1112,8 +1132,14 @@ export default function SupplierAccountPage({ company }: Props) {
                         {!a.incentive_id && (
                           <button
                             onClick={async () => {
-                              await apiFetch(`/api/suppliers/${activeSupplier.id}/adjustments/${a.id}`, { method: 'DELETE' });
-                              refreshSupplierData();
+                              setError('');
+                              try {
+                                await apiFetch(`/api/suppliers/${activeSupplier.id}/adjustments/${a.id}`, { method: 'DELETE' });
+                                setMsg('Account adjustment deleted.');
+                                await refreshSupplierData();
+                              } catch (err: any) {
+                                setError(err?.message || 'Failed to delete adjustment.');
+                              }
                             }}
                             className="p-1 rounded bg-red-50 text-red-700 hover:bg-red-100 cursor-pointer"
                           >

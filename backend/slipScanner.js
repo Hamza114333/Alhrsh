@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { col } from './db.js';
 import { calcDiscountedUnitPrice, resolveCurrentDiscount, roundMoney } from './pricingHelper.js';
 
 const STOP_WORDS = new Set([
@@ -333,46 +334,63 @@ function scoreCandidate(query, candidateIdx) {
  * optionally overridden by a specific price_list_id) plus all active Shop Items,
  * and matches parsed slip lines against them.
  */
-export function matchLinesAgainstBrand(db, { brand_id, customer_id = null, price_list_id = null, lines = [] }) {
-  const brand = db.prepare('SELECT * FROM brands WHERE id = ?').get(brand_id);
+export async function matchLinesAgainstBrand(_db, { brand_id, customer_id = null, price_list_id = null, lines = [] }) {
+  const bId = Number(brand_id);
+  const brand = await col('brands').findOne({ id: bId }, { projection: { _id: 0 } });
   if (!brand) throw new Error('Target brand not found');
 
-  const discInfo = resolveCurrentDiscount(db, customer_id, brand.id);
+  const discInfo = await resolveCurrentDiscount(null, customer_id, brand.id);
 
   let validPriceListId = price_list_id ? Number(price_list_id) : null;
   if (validPriceListId) {
-    const plRow = db.prepare('SELECT id, brand_id FROM price_lists WHERE id = ?').get(validPriceListId);
+    const plRow = await col('price_lists').findOne(
+      { id: validPriceListId },
+      { projection: { _id: 0, id: 1, brand_id: 1 } }
+    );
     if (!plRow || Number(plRow.brand_id) !== Number(brand.id)) {
       validPriceListId = null;
     }
   }
 
-  const brandProductsRaw = db
-    .prepare(
-      `SELECT bp.*, bpl.name AS product_line_name, up.upc
-       FROM brand_products bp
-       LEFT JOIN brand_product_lines bpl ON bpl.id = bp.product_line_id
-       LEFT JOIN universal_products up ON up.id = bp.universal_product_id
-       WHERE bp.brand_id = ? AND bp.is_active = 1`
-    )
-    .all(brand.id);
+  const [brandProductsAll, productLinesAll, universalAll, brandPriceLists, shopItemsRaw] = await Promise.all([
+    col('brand_products').find({ brand_id: brand.id, is_active: 1 }, { projection: { _id: 0 } }).toArray(),
+    col('brand_product_lines').find({ brand_id: brand.id }, { projection: { _id: 0 } }).toArray(),
+    col('universal_products').find({}, { projection: { _id: 0, id: 1, upc: 1 } }).toArray(),
+    col('price_lists').find({ brand_id: brand.id }, { projection: { _id: 0, id: 1, product_line_id: 1, effective_date: 1 } }).sort({ effective_date: -1, id: -1 }).toArray(),
+    col('shop_items').find({ is_active: 1 }, { projection: { _id: 0 } }).toArray(),
+  ]);
 
-  const getPriceStmt = db.prepare('SELECT list_price FROM price_list_items WHERE price_list_id = ? AND brand_product_id = ?');
-  const getLatestLinePlStmt = db.prepare(
-    'SELECT id FROM price_lists WHERE brand_id = ? AND product_line_id = ? ORDER BY effective_date DESC, id DESC LIMIT 1'
-  );
-  const getLatestBrandPlStmt = db.prepare(
-    'SELECT id FROM price_lists WHERE brand_id = ? ORDER BY effective_date DESC, id DESC LIMIT 1'
-  );
-  const getLatestItemPriceStmt = db.prepare(
-    `SELECT pli.list_price, pli.price_list_id
-     FROM price_list_items pli
-     JOIN price_lists pl ON pl.id = pli.price_list_id
-     WHERE pli.brand_product_id = ?
-     ORDER BY pl.effective_date DESC, pl.id DESC LIMIT 1`
-  );
+  const lineNameMap = new Map(productLinesAll.map((l) => [l.id, l.name]));
+  const upcMap = new Map(universalAll.map((u) => [u.id, u.upc]));
+  const brandProductsRaw = brandProductsAll.map((bp) => ({
+    ...bp,
+    product_line_name: bp.product_line_id ? lineNameMap.get(bp.product_line_id) || '' : '',
+    upc: bp.universal_product_id ? upcMap.get(bp.universal_product_id) || null : null,
+  }));
 
+  const plIds = brandPriceLists.map((pl) => pl.id);
+  const priceItemsAll = plIds.length
+    ? await col('price_list_items').find({ price_list_id: { $in: plIds } }, { projection: { _id: 0, price_list_id: 1, brand_product_id: 1, list_price: 1 } }).toArray()
+    : [];
+
+  const priceByPlAndBp = new Map();
+  for (const pli of priceItemsAll) {
+    priceByPlAndBp.set(`${pli.price_list_id}:${pli.brand_product_id}`, Number(pli.list_price));
+  }
+
+  const latestBrandPlId = brandPriceLists[0]?.id || null;
   const linePlCache = new Map();
+  const plOrderIndex = new Map(brandPriceLists.map((pl, idx) => [pl.id, idx]));
+  const latestAnyByBp = new Map();
+  for (const pli of priceItemsAll) {
+    const bpId = Number(pli.brand_product_id);
+    const rank = plOrderIndex.get(Number(pli.price_list_id)) ?? 999999;
+    const prev = latestAnyByBp.get(bpId);
+    if (!prev || rank < prev.rank) {
+      latestAnyByBp.set(bpId, { list_price: Number(pli.list_price), price_list_id: Number(pli.price_list_id), rank });
+    }
+  }
+
   const candidates = [];
 
   for (const bp of brandProductsRaw) {
@@ -380,23 +398,25 @@ export function matchLinesAgainstBrand(db, { brand_id, customer_id = null, price
     if (!plId) {
       const key = bp.product_line_id || 0;
       if (!linePlCache.has(key)) {
-        const row = bp.product_line_id ? getLatestLinePlStmt.get(brand.id, bp.product_line_id) : null;
-        linePlCache.set(key, (row || getLatestBrandPlStmt.get(brand.id))?.id || null);
+        const linePl = bp.product_line_id
+          ? brandPriceLists.find((pl) => Number(pl.product_line_id) === Number(bp.product_line_id))
+          : null;
+        linePlCache.set(key, linePl?.id || latestBrandPlId || null);
       }
       plId = linePlCache.get(key);
     }
-    let priceRow = plId ? getPriceStmt.get(plId, bp.id) : null;
+    let listPriceVal = plId ? priceByPlAndBp.get(`${plId}:${bp.id}`) : undefined;
     let resolvedPlId = plId;
-    if (!priceRow && !validPriceListId) {
-      const latestAny = getLatestItemPriceStmt.get(bp.id);
+    if (listPriceVal === undefined && !validPriceListId) {
+      const latestAny = latestAnyByBp.get(Number(bp.id));
       if (latestAny) {
-        priceRow = { list_price: latestAny.list_price };
+        listPriceVal = latestAny.list_price;
         resolvedPlId = latestAny.price_list_id;
       }
     }
-    if (!priceRow) continue;
+    if (listPriceVal === undefined) continue;
 
-    const listPrice = Number(priceRow.list_price);
+    const listPrice = Number(listPriceVal);
     const netUnit = calcDiscountedUnitPrice(listPrice, discInfo.discount_pct);
     const cand = {
       match_type: 'brand',
@@ -421,7 +441,6 @@ export function matchLinesAgainstBrand(db, { brand_id, customer_id = null, price
   }
 
   // Also include Shop Items (Barrel Nipple, Pipe Hooks, Teflon Tape, etc.)
-  const shopItemsRaw = db.prepare('SELECT * FROM shop_items WHERE is_active = 1').all();
   for (const si of shopItemsRaw) {
     const listPrice = Number(si.selling_price);
     const discPct = Number(si.default_discount_pct || 0);

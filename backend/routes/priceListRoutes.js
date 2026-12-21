@@ -1,27 +1,17 @@
 import express from 'express';
 import multer from 'multer';
-import path from 'node:path';
-import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { getXlsx } from '../excelHelper.js';
-import { getDb, logAudit, UPLOAD_DIR } from '../db.js';
+import { col, findAll, insertDoc, insertManyDocs, logAudit, updateDoc, escapeRegex } from '../db.js';
 import { requireAuth, requirePermission } from '../middleware.js';
 
 const router = express.Router();
 
-const TEMP_DIR = path.join(UPLOAD_DIR, '_tmp');
-fs.mkdirSync(TEMP_DIR, { recursive: true });
-
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, TEMP_DIR),
-    filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname).toLowerCase();
-      cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`);
-    },
-  }),
+  storage: multer.memoryStorage(),
   fileFilter: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
+    const dot = String(file.originalname || '').lastIndexOf('.');
+    const ext = dot >= 0 ? file.originalname.slice(dot).toLowerCase() : '';
     if (ext !== '.xlsx' && ext !== '.xls') {
       return cb(new Error('Only .xlsx and .xls Excel files are supported'));
     }
@@ -59,33 +49,43 @@ function normalizeSpecToken(val) {
 }
 
 // List all price lists (optionally filtered by brand_id and/or product_line_id)
-router.get('/', requireAuth, (req, res) => {
+router.get('/', requireAuth, async (req, res) => {
   try {
-    const db = getDb();
-    const brandId = req.query.brand_id;
-    const productLineId = req.query.product_line_id;
-    let sql = `
-      SELECT pl.*, b.name AS brand_name, b.code AS brand_code,
-        bpl.name AS product_line_name,
-        u.full_name AS imported_by_name,
-        (SELECT COUNT(*) FROM price_list_items pli WHERE pli.price_list_id = pl.id) AS item_count
-      FROM price_lists pl
-      JOIN brands b ON b.id = pl.brand_id
-      LEFT JOIN brand_product_lines bpl ON bpl.id = pl.product_line_id
-      LEFT JOIN users u ON u.id = pl.created_by
-      WHERE 1=1
-    `;
-    const params = [];
-    if (brandId) {
-      sql += ' AND pl.brand_id = ?';
-      params.push(brandId);
+    const brandId = req.query.brand_id ? Number(req.query.brand_id) : null;
+    const productLineId = req.query.product_line_id ? Number(req.query.product_line_id) : null;
+    const filter = {};
+    if (brandId) filter.brand_id = brandId;
+    if (productLineId) filter.product_line_id = productLineId;
+
+    const [rawLists, brands, lines, users, plItems] = await Promise.all([
+      findAll('price_lists', filter, { effective_date: -1, id: -1 }),
+      findAll('brands', {}),
+      findAll('brand_product_lines', {}),
+      findAll('users', {}),
+      findAll('price_list_items', {}),
+    ]);
+
+    const brandMap = new Map(brands.map((b) => [b.id, b]));
+    const lineMap = new Map(lines.map((l) => [l.id, l]));
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    const countMap = new Map();
+    for (const pli of plItems) {
+      countMap.set(pli.price_list_id, (countMap.get(pli.price_list_id) || 0) + 1);
     }
-    if (productLineId) {
-      sql += ' AND pl.product_line_id = ?';
-      params.push(productLineId);
-    }
-    sql += ' ORDER BY pl.effective_date DESC, pl.id DESC';
-    const price_lists = db.prepare(sql).all(...params);
+
+    const price_lists = rawLists.map((pl) => {
+      const b = brandMap.get(pl.brand_id);
+      const l = pl.product_line_id ? lineMap.get(pl.product_line_id) : null;
+      const u = pl.created_by ? userMap.get(pl.created_by) : null;
+      return {
+        ...pl,
+        brand_name: b?.name || '',
+        brand_code: b?.code || '',
+        product_line_name: l?.name || null,
+        imported_by_name: u?.full_name || null,
+        item_count: countMap.get(pl.id) || 0,
+      };
+    });
     return res.status(200).json({ price_lists });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to load price lists' });
@@ -95,7 +95,7 @@ router.get('/', requireAuth, (req, res) => {
 });
 
 // Download sample Excel template
-router.get('/sample-template', requireAuth, async (req, res) => {
+router.get('/sample-template', requireAuth, async (_req, res) => {
   try {
     const rows = [
       {
@@ -145,37 +145,60 @@ router.get('/sample-template', requireAuth, async (req, res) => {
 });
 
 // Get items of a specific price list
-router.get('/:id/items', requireAuth, (req, res) => {
+router.get('/:id/items', requireAuth, async (req, res) => {
   try {
-    const { id } = req.params;
-    const db = getDb();
-    const priceList = db
-      .prepare(
-        `SELECT pl.*, b.name AS brand_name, b.code AS brand_code, b.default_discount_pct,
-           bpl.name AS product_line_name
-         FROM price_lists pl
-         JOIN brands b ON b.id = pl.brand_id
-         LEFT JOIN brand_product_lines bpl ON bpl.id = pl.product_line_id
-         WHERE pl.id = ?`
-      )
-      .get(id);
-    if (!priceList) return res.status(404).json({ error: 'Price list not found' });
+    const id = Number(req.params.id);
+    const pl = await col('price_lists').findOne({ id }, { projection: { _id: 0 } });
+    if (!pl) return res.status(404).json({ error: 'Price list not found' });
 
-    const items = db
-      .prepare(
-        `SELECT pli.*, bp.brand_product_name, bp.brand_sku, bp.size, bp.specification, bp.unit,
-           up.upc, up.name AS universal_name, c.name AS category_name, bpl.name AS product_line_name
-         FROM price_list_items pli
-         JOIN brand_products bp ON bp.id = pli.brand_product_id
-         LEFT JOIN universal_products up ON up.id = bp.universal_product_id
-         LEFT JOIN categories c ON c.id = bp.category_id
-         LEFT JOIN brand_product_lines bpl ON bpl.id = bp.product_line_id
-         WHERE pli.price_list_id = ?
-         ORDER BY bp.brand_product_name`
-      )
-      .all(id);
+    const [brand, line, plItems, brandProds, upcs, categories, lines] = await Promise.all([
+      col('brands').findOne({ id: pl.brand_id }, { projection: { _id: 0 } }),
+      pl.product_line_id ? col('brand_product_lines').findOne({ id: pl.product_line_id }, { projection: { _id: 0 } }) : null,
+      findAll('price_list_items', { price_list_id: id }),
+      findAll('brand_products', { brand_id: pl.brand_id }),
+      findAll('universal_products', {}),
+      findAll('categories', {}),
+      findAll('brand_product_lines', { brand_id: pl.brand_id }),
+    ]);
 
-    return res.status(200).json({ price_list: priceList, items });
+    const bpMap = new Map(brandProds.map((bp) => [bp.id, bp]));
+    const upcMap = new Map(upcs.map((u) => [u.id, u]));
+    const catMap = new Map(categories.map((c) => [c.id, c]));
+    const lineMap = new Map(lines.map((l) => [l.id, l]));
+
+    const items = plItems
+      .map((pli) => {
+        const bp = bpMap.get(pli.brand_product_id);
+        if (!bp) return null;
+        const up = bp.universal_product_id ? upcMap.get(bp.universal_product_id) : null;
+        const cat = bp.category_id ? catMap.get(bp.category_id) : null;
+        const l = bp.product_line_id ? lineMap.get(bp.product_line_id) : null;
+        return {
+          ...pli,
+          brand_product_name: bp.brand_product_name,
+          brand_sku: bp.brand_sku,
+          size: bp.size,
+          specification: bp.specification,
+          unit: bp.unit,
+          upc: up?.upc || null,
+          universal_name: up?.name || null,
+          category_name: cat?.name || null,
+          product_line_name: l?.name || null,
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => (a.brand_product_name || '').localeCompare(b.brand_product_name || ''));
+
+    return res.status(200).json({
+      price_list: {
+        ...pl,
+        brand_name: brand?.name || '',
+        brand_code: brand?.code || '',
+        default_discount_pct: brand?.default_discount_pct ?? 0,
+        product_line_name: line?.name || null,
+      },
+      items,
+    });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to load price list items' });
   } finally {
@@ -183,29 +206,46 @@ router.get('/:id/items', requireAuth, (req, res) => {
   }
 });
 
-// Download stored original Excel file if available
+// Download Excel file from MongoDB stored buffer or generated items
 router.get('/:id/download-excel', requireAuth, async (req, res) => {
   try {
-    const { id } = req.params;
-    const db = getDb();
-    const pl = db.prepare('SELECT * FROM price_lists WHERE id = ?').get(id);
+    const id = Number(req.params.id);
+    const pl = await col('price_lists').findOne({ id }, { projection: { _id: 0 } });
     if (!pl) return res.status(404).json({ error: 'Price list not found' });
 
-    if (pl.stored_file_path && fs.existsSync(pl.stored_file_path)) {
-      return res.status(200).download(pl.stored_file_path, pl.source_filename || `price_list_${id}.xlsx`);
+    if (pl.stored_file_base64) {
+      const rawBuf = Buffer.from(pl.stored_file_base64, 'base64');
+      const fname = (pl.source_filename || `price_list_${id}.xlsx`).replace(/[^a-zA-Z0-9._-]/g, '_');
+      res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      return res.status(200).send(rawBuf);
     }
 
-    // Fallback: generate xlsx from stored price list items
-    const items = db
-      .prepare(
-        `SELECT up.upc AS "Universal Code", bp.brand_sku AS "Brand SKU", bp.brand_product_name AS "Product Name",
-           bp.size AS "Size", bp.specification AS "Specification", bp.unit AS "Unit", pli.list_price AS "List Price"
-         FROM price_list_items pli
-         JOIN brand_products bp ON bp.id = pli.brand_product_id
-         LEFT JOIN universal_products up ON up.id = bp.universal_product_id
-         WHERE pli.price_list_id = ?`
-      )
-      .all(id);
+    const [plItems, brandProds, upcs] = await Promise.all([
+      findAll('price_list_items', { price_list_id: id }),
+      findAll('brand_products', { brand_id: pl.brand_id }),
+      findAll('universal_products', {}),
+    ]);
+    const bpMap = new Map(brandProds.map((bp) => [bp.id, bp]));
+    const upcMap = new Map(upcs.map((u) => [u.id, u]));
+
+    const items = plItems
+      .map((pli) => {
+        const bp = bpMap.get(pli.brand_product_id);
+        if (!bp) return null;
+        const up = bp.universal_product_id ? upcMap.get(bp.universal_product_id) : null;
+        return {
+          'Universal Code': up?.upc || '',
+          'Brand SKU': bp.brand_sku || '',
+          'Product Name': bp.brand_product_name || '',
+          Size: bp.size || '',
+          Specification: bp.specification || '',
+          Unit: bp.unit || 'Pcs',
+          'List Price': pli.list_price,
+        };
+      })
+      .filter(Boolean);
+
     const XLSX = await getXlsx();
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.json_to_sheet(items);
@@ -222,20 +262,20 @@ router.get('/:id/download-excel', requireAuth, async (req, res) => {
 });
 
 // Create a manual price list version (clone or empty) without overwriting prior versions
-router.post('/create-version', requireAuth, requirePermission('import_pricelists'), (req, res) => {
-  const { brand_id, product_line_id, name, effective_date, default_discount_pct_snapshot, clone_from_price_list_id, notes } = req.body || {};
-  const db = getDb();
-  let inTx = false;
+router.post('/create-version', requireAuth, requirePermission('import_pricelists'), async (req, res) => {
   try {
+    const { brand_id, product_line_id, name, effective_date, default_discount_pct_snapshot, clone_from_price_list_id, notes } = req.body || {};
     if (!brand_id || !name || !effective_date) {
       return res.status(400).json({ error: 'Brand, Price List Name, and Effective Date are required' });
     }
-    const brand = db.prepare('SELECT * FROM brands WHERE id = ?').get(brand_id);
+    const bId = Number(brand_id);
+    const brand = await col('brands').findOne({ id: bId });
     if (!brand) return res.status(404).json({ error: 'Brand not found' });
 
     let resolvedLineId = product_line_id ? Number(product_line_id) : null;
     if (!resolvedLineId && clone_from_price_list_id) {
-      resolvedLineId = db.prepare('SELECT product_line_id FROM price_lists WHERE id = ?').get(clone_from_price_list_id)?.product_line_id || null;
+      const clonePl = await col('price_lists').findOne({ id: Number(clone_from_price_list_id) });
+      resolvedLineId = clonePl?.product_line_id || null;
     }
 
     const discSnap =
@@ -243,58 +283,63 @@ router.post('/create-version', requireAuth, requirePermission('import_pricelists
         ? Number(default_discount_pct_snapshot)
         : brand.default_discount_pct;
 
-    db.exec('BEGIN');
-    inTx = true;
-    const info = db
-      .prepare(
-        `INSERT INTO price_lists (brand_id, product_line_id, name, effective_date, default_discount_pct_snapshot, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(brand_id, resolvedLineId, name.trim(), effective_date, discSnap, notes || '', req.user.id);
-    const newPlId = info.lastInsertRowid;
+    const createdPl = await insertDoc('price_lists', {
+      brand_id: bId,
+      product_line_id: resolvedLineId,
+      name: name.trim(),
+      effective_date,
+      import_date: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      source_filename: '',
+      default_discount_pct_snapshot: discSnap,
+      notes: notes || '',
+      created_by: req.user.id,
+    });
+    const newPlId = createdPl.id;
 
     if (clone_from_price_list_id) {
-      const oldItems = db.prepare('SELECT brand_product_id, list_price FROM price_list_items WHERE price_list_id = ?').all(clone_from_price_list_id);
-      const ins = db.prepare('INSERT INTO price_list_items (price_list_id, brand_product_id, list_price) VALUES (?, ?, ?)');
-      for (const it of oldItems) {
-        ins.run(newPlId, it.brand_product_id, it.list_price);
+      const oldItems = await findAll('price_list_items', { price_list_id: Number(clone_from_price_list_id) });
+      if (oldItems.length > 0) {
+        await insertManyDocs(
+          'price_list_items',
+          oldItems.map((it) => ({
+            price_list_id: newPlId,
+            brand_product_id: it.brand_product_id,
+            list_price: it.list_price,
+          }))
+        );
       }
     }
 
-    // Snapshot customer-specific discounts for this brand into price_list_customer_discounts
-    const custDiscs = db.prepare('SELECT customer_id, discount_pct FROM customer_brand_discounts WHERE brand_id = ?').all(brand_id);
-    const insCD = db.prepare('INSERT INTO price_list_customer_discounts (price_list_id, customer_id, discount_pct) VALUES (?, ?, ?)');
-    for (const cd of custDiscs) {
-      insCD.run(newPlId, cd.customer_id, cd.discount_pct);
+    const custDiscs = await findAll('customer_brand_discounts', { brand_id: bId });
+    if (custDiscs.length > 0) {
+      await insertManyDocs(
+        'price_list_customer_discounts',
+        custDiscs.map((cd) => ({
+          price_list_id: newPlId,
+          customer_id: cd.customer_id,
+          discount_pct: cd.discount_pct,
+        }))
+      );
     }
 
-    logAudit(req.user, 'CREATE_PRICE_LIST', 'price_list', newPlId, `Created price list version "${name}" for ${brand.name}`);
-    db.exec('COMMIT');
-    inTx = false;
+    await logAudit(req.user, 'CREATE_PRICE_LIST', 'price_list', newPlId, `Created price list version "${name}" for ${brand.name}`);
     return res.status(201).json({ id: newPlId });
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to create price list version' });
   } finally {
     // Create version finalized
   }
 });
 
-// Step 1: Upload and parse Excel headers & preview rows
+// Step 1: Upload and parse Excel headers & preview rows (stored cleanly in MongoDB temp_uploads)
 router.post('/parse-excel', requireAuth, requirePermission('import_pricelists'), upload.single('file'), async (req, res) => {
-  if (!req.file) {
+  if (!req.file?.buffer) {
     return res.status(400).json({ error: 'Please upload a valid .xlsx or .xls file' });
   }
 
   try {
     const XLSX = await getXlsx();
-    const workbook = XLSX.read(fs.readFileSync(req.file.path));
+    const workbook = XLSX.read(req.file.buffer);
     const sheetNames = workbook.SheetNames;
     const activeSheetName = req.body.sheetName && sheetNames.includes(req.body.sheetName) ? req.body.sheetName : sheetNames[0];
     const sheet = workbook.Sheets[activeSheetName];
@@ -304,11 +349,20 @@ router.post('/parse-excel', requireAuth, requirePermission('import_pricelists'),
       return res.status(400).json({ error: 'Uploaded Excel sheet contains no rows' });
     }
 
+    const token = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
+    await col('temp_uploads').insertOne({
+      _id: token,
+      token,
+      originalFilename: req.file.originalname,
+      fileBase64: req.file.buffer.toString('base64'),
+      createdAt: new Date(),
+    });
+
     const headers = Object.keys(rawRows[0]);
     const suggestedMapping = autoDetectMapping(headers);
 
     return res.status(200).json({
-      tempFileToken: req.file.filename,
+      tempFileToken: token,
       originalFilename: req.file.originalname,
       sheetNames,
       activeSheetName,
@@ -332,31 +386,33 @@ router.post('/preview-import', requireAuth, requirePermission('import_pricelists
       return res.status(400).json({ error: 'Uploaded file token, brand, product name column, and list price column are required' });
     }
 
-    const safeToken = path.basename(tempFileToken);
-    const filePath = path.join(TEMP_DIR, safeToken);
-    if (!fs.existsSync(filePath)) {
+    const tmpDoc = await col('temp_uploads').findOne({ token: String(tempFileToken) });
+    if (!tmpDoc?.fileBase64) {
       return res.status(404).json({ error: 'Temporary upload expired. Please re-upload the Excel file.' });
     }
 
-    const db = getDb();
-    const brand = db.prepare('SELECT * FROM brands WHERE id = ?').get(brand_id);
+    const bId = Number(brand_id);
+    const lineId = product_line_id ? Number(product_line_id) : null;
+    const brand = await col('brands').findOne({ id: bId });
     if (!brand) return res.status(404).json({ error: 'Brand not found' });
 
     const XLSX = await getXlsx();
-    const workbook = XLSX.read(fs.readFileSync(filePath));
+    const workbook = XLSX.read(Buffer.from(tmpDoc.fileBase64, 'base64'));
     const activeSheet = sheetName && workbook.SheetNames.includes(sheetName) ? sheetName : workbook.SheetNames[0];
     const rawRows = XLSX.utils.sheet_to_json(workbook.Sheets[activeSheet], { defval: '' });
 
-    const allUpcs = db.prepare('SELECT * FROM universal_products WHERE is_active = 1').all();
-    const brandProducts = db.prepare('SELECT * FROM brand_products WHERE brand_id = ?').all(brand_id);
-    const categories = db.prepare('SELECT * FROM categories').all();
+    const [allUpcs, brandProducts, categories, latestPl] = await Promise.all([
+      findAll('universal_products', { is_active: 1 }),
+      findAll('brand_products', { brand_id: bId }),
+      findAll('categories', {}),
+      col('price_lists').findOne(
+        lineId ? { brand_id: bId, product_line_id: lineId } : { brand_id: bId },
+        { sort: { effective_date: -1, id: -1 } }
+      ),
+    ]);
 
-    const latestPl = product_line_id
-      ? db
-          .prepare('SELECT id FROM price_lists WHERE brand_id = ? AND product_line_id = ? ORDER BY effective_date DESC, id DESC LIMIT 1')
-          .get(brand_id, product_line_id)
-      : db.prepare('SELECT id FROM price_lists WHERE brand_id = ? ORDER BY effective_date DESC, id DESC LIMIT 1').get(brand_id);
-    const latestPriceStmt = db.prepare('SELECT list_price FROM price_list_items WHERE price_list_id = ? AND brand_product_id = ?');
+    const latestPrices = latestPl ? await findAll('price_list_items', { price_list_id: latestPl.id }) : [];
+    const latestPriceByBp = new Map(latestPrices.map((p) => [p.brand_product_id, p.list_price]));
 
     const summary = {
       total: rawRows.length,
@@ -400,15 +456,12 @@ router.post('/preview-import', requireAuth, requirePermission('import_pricelists
         };
       }
 
-      // Match category if provided
       const matchedCat = catVal
         ? categories.find((c) => c.name.toLowerCase() === catVal.toLowerCase() || c.parent_type.toLowerCase() === catVal.toLowerCase())
         : null;
 
-      // 1. Match Universal Product by exact UPC first
       let matchedUpc = upcVal ? allUpcs.find((u) => u.upc.toUpperCase() === upcVal) : null;
 
-      // 2. Match existing Brand Product by SKU or UPC
       let matchedBP = null;
       if (skuVal) {
         matchedBP = brandProducts.find((bp) => bp.brand_sku.toUpperCase() === skuVal);
@@ -417,7 +470,6 @@ router.post('/preview-import', requireAuth, requirePermission('import_pricelists
         matchedBP = brandProducts.find((bp) => bp.universal_product_id === matchedUpc.id);
       }
 
-      // 3. If still no UPC, check exact specification + size match (NEVER name similarity alone!)
       let specMismatchWarning = null;
       if (!matchedUpc && sizeVal && specVal) {
         const candidates = allUpcs.filter(
@@ -441,9 +493,8 @@ router.post('/preview-import', requireAuth, requirePermission('import_pricelists
         if (!matchedUpc && matchedBP.universal_product_id) {
           matchedUpc = allUpcs.find((u) => u.id === matchedBP.universal_product_id) || null;
         }
-        if (latestPl) {
-          const pr = latestPriceStmt.get(latestPl.id, matchedBP.id);
-          previousPrice = pr ? pr.list_price : null;
+        if (latestPriceByBp.has(matchedBP.id)) {
+          previousPrice = latestPriceByBp.get(matchedBP.id);
         }
       } else if (matchedUpc) {
         status = 'matched_upc_new_brand';
@@ -471,8 +522,7 @@ router.post('/preview-import', requireAuth, requirePermission('import_pricelists
         status,
         specMismatchWarning,
         errors: [],
-        // User editable fields in review step:
-        action: 'import', // 'import' | 'skip'
+        action: 'import',
         createNewUpc: false,
         newUpcCode: upcVal || '',
       };
@@ -486,29 +536,36 @@ router.post('/preview-import', requireAuth, requirePermission('import_pricelists
   }
 });
 
-// Step 3: Confirm & persist new immutable price list version
-router.post('/confirm-import', requireAuth, requirePermission('import_pricelists'), (req, res) => {
-  const { tempFileToken, originalFilename, brand_id, product_line_id, new_product_line_name, price_list_name, effective_date, default_discount_pct_snapshot, notes, rows } =
-    req.body || {};
-
-  const db = getDb();
-  let inTx = false;
+// Step 3: Confirm & persist new immutable price list version in MongoDB
+router.post('/confirm-import', requireAuth, requirePermission('import_pricelists'), async (req, res) => {
   try {
+    const {
+      tempFileToken,
+      originalFilename,
+      brand_id,
+      product_line_id,
+      new_product_line_name,
+      price_list_name,
+      effective_date,
+      default_discount_pct_snapshot,
+      notes,
+      rows,
+    } = req.body || {};
+
     if (!brand_id || !price_list_name || !effective_date || !Array.isArray(rows)) {
       return res.status(400).json({ error: 'Brand, price list name, effective date, and reviewed rows are required' });
     }
 
-    const brand = db.prepare('SELECT * FROM brands WHERE id = ?').get(brand_id);
+    const bId = Number(brand_id);
+    const brand = await col('brands').findOne({ id: bId });
     if (!brand) return res.status(404).json({ error: 'Brand not found' });
 
-    let storedPath = null;
+    let storedFileBase64 = null;
     if (tempFileToken) {
-      const safeToken = path.basename(tempFileToken);
-      const tmpPath = path.join(TEMP_DIR, safeToken);
-      if (fs.existsSync(tmpPath)) {
-        const destName = `${Date.now()}_${(originalFilename || safeToken).replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-        storedPath = path.join(UPLOAD_DIR, destName);
-        fs.renameSync(tmpPath, storedPath);
+      const tmpDoc = await col('temp_uploads').findOne({ token: String(tempFileToken) });
+      if (tmpDoc?.fileBase64) {
+        storedFileBase64 = tmpDoc.fileBase64;
+        await col('temp_uploads').deleteOne({ token: String(tempFileToken) }).catch(() => {});
       }
     }
 
@@ -517,41 +574,51 @@ router.post('/confirm-import', requireAuth, requirePermission('import_pricelists
         ? Number(default_discount_pct_snapshot)
         : brand.default_discount_pct;
 
-    db.exec('BEGIN');
-    inTx = true;
     let resolvedLineId = product_line_id ? Number(product_line_id) : null;
     if (!resolvedLineId && new_product_line_name && String(new_product_line_name).trim()) {
       const cleanLine = String(new_product_line_name).trim();
-      const existingLine = db
-        .prepare('SELECT id FROM brand_product_lines WHERE brand_id = ? AND LOWER(name) = LOWER(?)')
-        .get(brand_id, cleanLine);
+      const existingLine = await col('brand_product_lines').findOne({
+        brand_id: bId,
+        name: { $regex: `^${escapeRegex(cleanLine)}$`, $options: 'i' },
+      });
       if (existingLine) {
-        db.prepare('UPDATE brand_product_lines SET is_active = 1 WHERE id = ?').run(existingLine.id);
+        await updateDoc('brand_product_lines', { id: existingLine.id }, { is_active: 1 });
         resolvedLineId = existingLine.id;
       } else {
-        resolvedLineId = Number(
-          db.prepare('INSERT INTO brand_product_lines (brand_id, name, description, is_active) VALUES (?, ?, ?, 1)').run(
-            brand_id,
-            cleanLine,
-            `${brand.name} - ${cleanLine}`
-          ).lastInsertRowid
-        );
+        const lineDoc = await insertDoc('brand_product_lines', {
+          brand_id: bId,
+          name: cleanLine,
+          description: `${brand.name} - ${cleanLine}`,
+          is_active: 1,
+        });
+        resolvedLineId = lineDoc.id;
       }
     }
 
-    const plInfo = db
-      .prepare(
-        `INSERT INTO price_lists (brand_id, product_line_id, name, effective_date, source_filename, stored_file_path, default_discount_pct_snapshot, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(brand_id, resolvedLineId, price_list_name.trim(), effective_date, originalFilename || 'excel_import.xlsx', storedPath, discSnap, notes || '', req.user.id);
-    const newPlId = plInfo.lastInsertRowid;
+    const plCreated = await insertDoc('price_lists', {
+      brand_id: bId,
+      product_line_id: resolvedLineId,
+      name: price_list_name.trim(),
+      effective_date,
+      import_date: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      source_filename: originalFilename || 'excel_import.xlsx',
+      stored_file_base64: storedFileBase64,
+      default_discount_pct_snapshot: discSnap,
+      notes: notes || '',
+      created_by: req.user.id,
+    });
+    const newPlId = plCreated.id;
 
-    // Snapshot customer discounts for historical accuracy
-    const custDiscs = db.prepare('SELECT customer_id, discount_pct FROM customer_brand_discounts WHERE brand_id = ?').all(brand_id);
-    const insCD = db.prepare('INSERT INTO price_list_customer_discounts (price_list_id, customer_id, discount_pct) VALUES (?, ?, ?)');
-    for (const cd of custDiscs) {
-      insCD.run(newPlId, cd.customer_id, cd.discount_pct);
+    const custDiscs = await findAll('customer_brand_discounts', { brand_id: bId });
+    if (custDiscs.length > 0) {
+      await insertManyDocs(
+        'price_list_customer_discounts',
+        custDiscs.map((cd) => ({
+          price_list_id: newPlId,
+          customer_id: cd.customer_id,
+          discount_pct: cd.discount_pct,
+        }))
+      );
     }
 
     let importedCount = 0;
@@ -560,30 +627,14 @@ router.post('/confirm-import', requireAuth, requirePermission('import_pricelists
     let newUpcsCreated = 0;
     let skippedCount = 0;
 
-    const insertUpc = db.prepare(
-      `INSERT INTO universal_products (upc, name, category_id, size, angle_or_spec, unit, description)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    );
-    const insertBP = db.prepare(
-      `INSERT INTO brand_products (brand_id, product_line_id, universal_product_id, brand_product_name, brand_sku, category_id, size, specification, unit)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const updateBP = db.prepare(
-      `UPDATE brand_products
-       SET product_line_id = COALESCE(?, product_line_id),
-           universal_product_id = COALESCE(?, universal_product_id),
-           brand_product_name = ?,
-           size = COALESCE(NULLIF(?, ''), size),
-           specification = COALESCE(NULLIF(?, ''), specification),
-           unit = COALESCE(NULLIF(?, ''), unit),
-           updated_at = datetime('now')
-       WHERE id = ?`
-    );
-    const upsertPLI = db.prepare(
-      `INSERT INTO price_list_items (price_list_id, brand_product_id, list_price)
-       VALUES (?, ?, ?)
-       ON CONFLICT(price_list_id, brand_product_id) DO UPDATE SET list_price = excluded.list_price`
-    );
+    const [existingUpcs, existingBrandProds] = await Promise.all([
+      findAll('universal_products', {}),
+      findAll('brand_products', { brand_id: bId }),
+    ]);
+    const upcByCode = new Map(existingUpcs.map((u) => [String(u.upc).toUpperCase(), u]));
+    const bpBySku = new Map(existingBrandProds.map((bp) => [String(bp.brand_sku).toUpperCase(), bp]));
+    const pliDocs = [];
+    const seenBpInPl = new Map();
 
     for (const r of rows) {
       if (r.status === 'error' || r.action === 'skip') {
@@ -591,55 +642,76 @@ router.post('/confirm-import', requireAuth, requirePermission('import_pricelists
         continue;
       }
 
-      let upcId = r.universal_product_id || null;
+      let upcId = r.universal_product_id ? Number(r.universal_product_id) : null;
       if (!upcId && r.createNewUpc && r.newUpcCode) {
         const cleanUpc = String(r.newUpcCode).trim().toUpperCase();
-        const existingUpc = db.prepare('SELECT id FROM universal_products WHERE UPPER(upc) = ?').get(cleanUpc);
+        const existingUpc = upcByCode.get(cleanUpc);
         if (existingUpc) {
           upcId = existingUpc.id;
         } else {
-          upcId = insertUpc.run(
-            cleanUpc,
-            r.productName,
-            r.category_id || null,
-            r.size || '',
-            r.specification || '',
-            r.unit || 'Pcs',
-            `Created during Excel import (${price_list_name})`
-          ).lastInsertRowid;
+          const createdUpc = await insertDoc('universal_products', {
+            upc: cleanUpc,
+            name: r.productName,
+            category_id: r.category_id ? Number(r.category_id) : null,
+            size: r.size || '',
+            angle_or_spec: r.specification || '',
+            material: '',
+            unit: r.unit || 'Pcs',
+            description: `Created during Excel import (${price_list_name})`,
+            is_active: 1,
+          });
+          upcByCode.set(cleanUpc, createdUpc);
+          upcId = createdUpc.id;
           newUpcsCreated += 1;
         }
       }
 
-      let bpId = r.brand_product_id || null;
+      let bpId = r.brand_product_id ? Number(r.brand_product_id) : null;
       if (!bpId && r.sku) {
-        const bySku = db
-          .prepare('SELECT id FROM brand_products WHERE brand_id = ? AND UPPER(brand_sku) = UPPER(?)')
-          .get(brand_id, String(r.sku).trim());
+        const bySku = bpBySku.get(String(r.sku).trim().toUpperCase());
         if (bySku) bpId = bySku.id;
       }
 
       if (bpId) {
-        updateBP.run(resolvedLineId, upcId, r.productName, r.size || '', r.specification || '', r.unit || 'Pcs', bpId);
+        const existingBp = existingBrandProds.find((x) => x.id === bpId);
+        await updateDoc('brand_products', { id: bpId }, {
+          product_line_id: resolvedLineId || existingBp?.product_line_id || null,
+          universal_product_id: upcId || existingBp?.universal_product_id || null,
+          brand_product_name: r.productName,
+          size: r.size || existingBp?.size || '',
+          specification: r.specification || existingBp?.specification || '',
+          unit: r.unit || existingBp?.unit || 'Pcs',
+        });
         updatedExistingCount += 1;
       } else {
         const sku = String(r.sku || `${brand.code}-${Date.now().toString().slice(-5)}`).trim().toUpperCase();
-        bpId = insertBP.run(
-          brand_id,
-          resolvedLineId,
-          upcId,
-          r.productName,
-          sku,
-          r.category_id || null,
-          r.size || '',
-          r.specification || '',
-          r.unit || 'Pcs'
-        ).lastInsertRowid;
+        const createdBp = await insertDoc('brand_products', {
+          brand_id: bId,
+          product_line_id: resolvedLineId,
+          universal_product_id: upcId,
+          brand_product_name: r.productName,
+          brand_sku: sku,
+          category_id: r.category_id ? Number(r.category_id) : null,
+          size: r.size || '',
+          specification: r.specification || '',
+          unit: r.unit || 'Pcs',
+          is_active: 1,
+        });
+        bpBySku.set(sku, createdBp);
+        existingBrandProds.push(createdBp);
+        bpId = createdBp.id;
         newProductsCreated += 1;
       }
 
-      upsertPLI.run(newPlId, bpId, Number(r.listPrice));
+      seenBpInPl.set(bpId, Number(r.listPrice));
       importedCount += 1;
+    }
+
+    for (const [bpId, listPrice] of seenBpInPl.entries()) {
+      pliDocs.push({ price_list_id: newPlId, brand_product_id: bpId, list_price: listPrice });
+    }
+    if (pliDocs.length > 0) {
+      await insertManyDocs('price_list_items', pliDocs);
     }
 
     const summary = {
@@ -651,7 +723,7 @@ router.post('/confirm-import', requireAuth, requirePermission('import_pricelists
       skippedCount,
     };
 
-    logAudit(
+    await logAudit(
       req.user,
       'IMPORT_PRICE_LIST',
       'price_list',
@@ -660,17 +732,8 @@ router.post('/confirm-import', requireAuth, requirePermission('import_pricelists
       summary
     );
 
-    db.exec('COMMIT');
-    inTx = false;
     return res.status(201).json(summary);
   } catch (err) {
-    if (inTx) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error
-      }
-    }
     return res.status(500).json({ error: err?.message || 'Failed to confirm price list import' });
   } finally {
     // Confirm import finalized

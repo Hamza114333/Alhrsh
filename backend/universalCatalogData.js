@@ -3,6 +3,8 @@
  * (Dura Flow, Popular, Dura Max, Master Sanitary, etc.) by exact size and specification.
  */
 
+import { col, findAll, insertManyDocs } from './db.js';
+
 export const SHARED_UPCS = [
   // ---- Existing Core uPVC Fittings (keep exact UPC codes) ----
   ['SAN-ELB-090-004', 'Elbow 90° 4 Inch', 'sanitary_pipe', '4 Inch', '90°', 'uPVC', 'Pcs', '4-inch 90 degree uPVC elbow'],
@@ -248,14 +250,26 @@ export const SHARED_UPCS = [
 /**
  * Ensures all shared UPCs exist in `universal_products` and returns a Map<upc, id>.
  */
-export function ensureSharedUpcs(db, categoryMap) {
-  const ins = db.prepare(
-    `INSERT OR IGNORE INTO universal_products (upc, name, category_id, size, angle_or_spec, material, unit, description)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  );
-  for (const [upc, name, catKey, size, angleOrSpec, material, unit, desc] of SHARED_UPCS) {
-    ins.run(upc, name, categoryMap[catKey] ?? null, size, angleOrSpec, material, unit, desc);
+export async function ensureSharedUpcs(_db, categoryMap) {
+  const existingRows = await findAll('universal_products', {});
+  const existingSet = new Set(existingRows.map((r) => r.upc));
+  const missing = SHARED_UPCS.filter(([upc]) => !existingSet.has(upc));
+  if (missing.length > 0) {
+    await insertManyDocs(
+      'universal_products',
+      missing.map(([upc, name, catKey, size, angleOrSpec, material, unit, desc]) => ({
+        upc,
+        name,
+        category_id: categoryMap[catKey] ?? null,
+        size,
+        angle_or_spec: angleOrSpec,
+        material,
+        unit,
+        description: desc,
+        is_active: 1,
+      }))
+    );
   }
-  const rows = db.prepare('SELECT id, upc FROM universal_products').all();
+  const rows = await col('universal_products').find({}, { projection: { id: 1, upc: 1, _id: 0 } }).toArray();
   return new Map(rows.map((r) => [r.upc, r.id]));
 }

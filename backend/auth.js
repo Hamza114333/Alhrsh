@@ -1,13 +1,5 @@
 import './env.js';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __filename = import.meta.url
-  ? fileURLToPath(import.meta.url)
-  : path.resolve(process.cwd(), 'backend', 'auth.js');
-const __dirname = path.dirname(__filename);
 
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
@@ -18,26 +10,8 @@ function resolveTokenSecret() {
   if (process.env.ALHRSH_SECRET && process.env.ALHRSH_SECRET.trim().length >= 16) {
     return process.env.ALHRSH_SECRET.trim();
   }
-  const isServerlessRuntime = Boolean(process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
-  const dataDir = process.env.ALHRSH_DATA_DIR
-    ? path.join(process.env.ALHRSH_DATA_DIR, 'data')
-    : isServerlessRuntime
-      ? '/tmp/alhrsh/data'
-      : path.join(__dirname, 'data');
-  const secretFile = path.join(dataDir, '.auth_secret');
-  try {
-    fs.mkdirSync(dataDir, { recursive: true });
-    if (fs.existsSync(secretFile)) {
-      const existing = fs.readFileSync(secretFile, 'utf8').trim();
-      if (existing.length >= 32) return existing;
-    }
-    const generated = crypto.randomBytes(48).toString('hex');
-    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
-    return generated;
-  } catch {
-    // Ephemeral fallback if filesystem is read-only without ALHRSH_SECRET env var
-    return crypto.randomBytes(48).toString('hex');
-  }
+  // Ephemeral fallback when ALHRSH_SECRET env var is unset in local development
+  return crypto.randomBytes(48).toString('hex');
 }
 
 const TOKEN_SECRET = resolveTokenSecret();

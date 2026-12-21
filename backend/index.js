@@ -5,8 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { getEnvMongoUri } from './env.js';
-import { ensureDbReady } from './db.js';
-import { bootstrapMongoState, refreshFromMongoIfStaleOnServerless, scheduleMongoAutoSync } from './mongoSync.js';
+import { ensureDbReady, isMongoConfigured } from './db.js';
 import authRoutes from './routes/authRoutes.js';
 import catalogRoutes from './routes/catalogRoutes.js';
 import priceListRoutes from './routes/priceListRoutes.js';
@@ -18,7 +17,6 @@ import adminRoutes from './routes/adminRoutes.js';
 import loyaltyRoutes from './routes/loyaltyRoutes.js';
 import plumberPortalRoutes from './routes/plumberPortalRoutes.js';
 import supplierAccountRoutes from './routes/supplierAccountRoutes.js';
-import mongodbRoutes from './routes/mongodbRoutes.js';
 
 const __filename = import.meta.url
   ? fileURLToPath(import.meta.url)
@@ -28,16 +26,7 @@ const __dirname = path.dirname(__filename);
 let bootPromise = null;
 export async function ensureAppReady() {
   if (!bootPromise) {
-    bootPromise = (async () => {
-      await ensureDbReady();
-      if (getEnvMongoUri()) {
-        try {
-          await bootstrapMongoState();
-        } catch (err) {
-          console.warn('MongoDB initial bootstrap skipped:', err.message);
-        }
-      }
-    })().catch((err) => {
+    bootPromise = ensureDbReady().catch((err) => {
       bootPromise = null;
       throw err;
     });
@@ -92,7 +81,7 @@ app.get('/api/health', (_req, res) => {
     return res.status(200).json({
       ok: true,
       system: 'ALHRSH Billing & Quotation System',
-      storage: getEnvMongoUri() ? 'mongodb' : 'local_fallback',
+      storage: (isMongoConfigured() || getEnvMongoUri()) ? 'mongodb' : 'unconfigured',
       time: new Date().toISOString(),
     });
   } catch (err) {
@@ -121,27 +110,15 @@ app.get('/api/auth/session', (req, res, next) => {
   }
 });
 
-// Ensure database engine + MongoDB Atlas state are ready, and flush dirty collections after mutations
-app.use('/api', async (req, res, next) => {
+// Ensure MongoDB connection & seed collections are ready before API routes execute
+app.use('/api', async (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   try {
     await ensureAppReady();
-    await refreshFromMongoIfStaleOnServerless();
+    return next();
   } catch (err) {
     return next(err);
   }
-  if (
-    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
-    !req.path.startsWith('/admin/mongodb') &&
-    !req.path.startsWith('/mongodb')
-  ) {
-    res.on('finish', () => {
-      if (res.statusCode >= 200 && res.statusCode < 400) {
-        scheduleMongoAutoSync();
-      }
-    });
-  }
-  next();
 });
 
 app.use('/api/auth', authRoutes);
@@ -152,7 +129,6 @@ app.use('/api/billing', billingRoutes);
 app.use('/api/comparisons', comparisonRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/admin', adminRoutes);
-app.use('/api/mongodb', mongodbRoutes);
 app.use('/api/loyalty', loyaltyRoutes);
 app.use('/api/plumber', plumberPortalRoutes);
 app.use('/api/suppliers', supplierAccountRoutes);

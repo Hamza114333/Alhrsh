@@ -1,5 +1,5 @@
 import { verifyToken } from './auth.js';
-import { getDb } from './db.js';
+import { col } from './db.js';
 import { resolveRolePermissions } from './permissions.js';
 
 function parseCookies(header) {
@@ -15,7 +15,7 @@ function parseCookies(header) {
   return out;
 }
 
-export function getSessionUser(req) {
+export async function getSessionUser(req) {
   const authHeader = req.headers.authorization || '';
   const queryToken = req.query.token;
   const cookies = parseCookies(req.headers.cookie);
@@ -26,8 +26,10 @@ export function getSessionUser(req) {
   const payload = verifyToken(rawToken);
   if (!payload) return null;
 
-  const db = getDb();
-  const user = db.prepare('SELECT id, username, full_name, email, role, is_active, token_version FROM users WHERE id = ?').get(payload.id);
+  const user = await col('users').findOne(
+    { id: Number(payload.id) },
+    { projection: { id: 1, username: 1, full_name: 1, email: 1, role: 1, is_active: 1, token_version: 1, _id: 0 } }
+  );
   if (!user || !user.is_active) return null;
   if (payload.tv !== undefined && Number(payload.tv) !== Number(user.token_version ?? 1)) {
     return null;
@@ -40,17 +42,21 @@ export function getSessionUser(req) {
     email: user.email,
     role: user.role,
     is_active: user.is_active,
-    permissions: resolveRolePermissions(db, user.role),
+    permissions: await resolveRolePermissions(null, user.role),
   };
 }
 
-export function requireAuth(req, res, next) {
-  const sessionUser = getSessionUser(req);
-  if (!sessionUser) {
-    return res.status(401).json({ error: 'Authentication required' });
+export async function requireAuth(req, res, next) {
+  try {
+    const sessionUser = await getSessionUser(req);
+    if (!sessionUser) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    req.user = sessionUser;
+    return next();
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Authentication failed' });
   }
-  req.user = sessionUser;
-  next();
 }
 
 export function hasPermission(user, perm) {

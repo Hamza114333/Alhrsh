@@ -1,3 +1,4 @@
+import { col, findAll, insertDoc, updateDoc } from './db.js';
 import { roundMoney } from './pricingHelper.js';
 
 export const MEMBERSHIP_TIERS = [
@@ -77,30 +78,14 @@ export function getMembershipTierInfo(lifetimeVerifiedSales) {
  * automatic reversals on Cancelled/Returned/Unpaid sales, available points,
  * and automatic membership tier upgrade.
  */
-export function recalculatePlumberLoyalty(db, plumberId, actor = null) {
-  const plumber = db.prepare('SELECT * FROM plumbers WHERE id = ?').get(plumberId);
+export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
+  const plumber = await col('plumbers').findOne({ id: Number(plumberId) });
   if (!plumber) return null;
 
-  const sales = db
-    .prepare(
-      `SELECT * FROM referred_sales
-       WHERE plumber_id = ?
-       ORDER BY invoice_date ASC, id ASC`
-    )
-    .all(plumberId);
+  const sales = await findAll('referred_sales', { plumber_id: Number(plumberId) }, { invoice_date: 1, id: 1 });
 
   let runningVerifiedSales = 0;
   const distinctCustomers = new Set();
-
-  const updateSaleStmt = db.prepare(
-    `UPDATE referred_sales
-     SET points_earned = ?, points_credited = ?, updated_at = datetime('now')
-     WHERE id = ?`
-  );
-  const insertLedgerStmt = db.prepare(
-    `INSERT INTO points_ledger (plumber_id, referred_sale_id, entry_type, points, eligible_amount, description, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  );
 
   for (const sale of sales) {
     const isActiveQualifying = sale.transaction_status === 'Verified' && sale.payment_status === 'Paid';
@@ -117,101 +102,84 @@ export function recalculatePlumberLoyalty(db, plumberId, actor = null) {
 
       if (sale.points_credited === 0) {
         if (salePoints > 0) {
-          insertLedgerStmt.run(
-            plumberId,
-            sale.id,
-            'EARN',
-            salePoints,
-            eligible,
-            `Earned ${salePoints} pts for verified paid invoice ${sale.invoice_number} (Eligible: Rs. ${eligible})`,
-            actor?.id ?? null
-          );
+          await insertDoc('points_ledger', {
+            plumber_id: Number(plumberId),
+            referred_sale_id: sale.id,
+            redemption_id: null,
+            entry_type: 'EARN',
+            points: salePoints,
+            eligible_amount: eligible,
+            description: `Earned ${salePoints} pts for verified paid invoice ${sale.invoice_number} (Eligible: Rs. ${eligible})`,
+            created_by: actor?.id ?? null,
+          });
         }
-        updateSaleStmt.run(salePoints, 1, sale.id);
+        await updateDoc('referred_sales', { id: sale.id }, { points_earned: salePoints, points_credited: 1 });
       } else if (sale.points_earned !== salePoints) {
         const diff = salePoints - Number(sale.points_earned || 0);
         if (diff !== 0) {
-          insertLedgerStmt.run(
-            plumberId,
-            sale.id,
-            diff > 0 ? 'EARN' : 'REVERSAL',
-            diff,
-            eligible,
-            `Adjusted ${diff > 0 ? '+' : ''}${diff} pts on ${sale.invoice_number} after recalculation`,
-            actor?.id ?? null
-          );
+          await insertDoc('points_ledger', {
+            plumber_id: Number(plumberId),
+            referred_sale_id: sale.id,
+            redemption_id: null,
+            entry_type: diff > 0 ? 'EARN' : 'REVERSAL',
+            points: diff,
+            eligible_amount: eligible,
+            description: `Adjusted ${diff > 0 ? '+' : ''}${diff} pts on ${sale.invoice_number} after recalculation`,
+            created_by: actor?.id ?? null,
+          });
         }
-        updateSaleStmt.run(salePoints, 1, sale.id);
+        await updateDoc('referred_sales', { id: sale.id }, { points_earned: salePoints, points_credited: 1 });
       }
     } else {
-      // Cancelled, Returned, Pending, Unpaid, or Partial -> must not hold credited points
       if (sale.points_credited === 1 && Number(sale.points_earned || 0) > 0) {
         const revPts = -Math.abs(Number(sale.points_earned || 0));
-        insertLedgerStmt.run(
-          plumberId,
-          sale.id,
-          'REVERSAL',
-          revPts,
-          Number(sale.eligible_sales_amount || 0),
-          `Reversed ${Math.abs(revPts)} pts for ${sale.invoice_number} (${sale.transaction_status} / ${sale.payment_status})`,
-          actor?.id ?? null
-        );
+        await insertDoc('points_ledger', {
+          plumber_id: Number(plumberId),
+          referred_sale_id: sale.id,
+          redemption_id: null,
+          entry_type: 'REVERSAL',
+          points: revPts,
+          eligible_amount: Number(sale.eligible_sales_amount || 0),
+          description: `Reversed ${Math.abs(revPts)} pts for ${sale.invoice_number} (${sale.transaction_status} / ${sale.payment_status})`,
+          created_by: actor?.id ?? null,
+        });
       }
       if (sale.points_earned !== 0 || sale.points_credited !== 0) {
-        updateSaleStmt.run(0, 0, sale.id);
+        await updateDoc('referred_sales', { id: sale.id }, { points_earned: 0, points_credited: 0 });
       }
     }
   }
 
   const totalEarnedPoints = Math.floor(runningVerifiedSales / 100);
   const carryForwardSales = roundMoney(runningVerifiedSales - totalEarnedPoints * 100);
-  const redeemedPoints = Number(
-    db
-      .prepare("SELECT COALESCE(SUM(required_points), 0) AS total FROM reward_redemptions WHERE plumber_id = ? AND status = 'Approved'")
-      .get(plumberId).total || 0
-  );
+  const approvedRedemptions = await findAll('reward_redemptions', { plumber_id: Number(plumberId), status: 'Approved' });
+  const redeemedPoints = approvedRedemptions.reduce((s, r) => s + Number(r.required_points || 0), 0);
   const availablePoints = totalEarnedPoints - redeemedPoints;
   const tierInfo = getMembershipTierInfo(runningVerifiedSales);
 
-  db.prepare(
-    `UPDATE plumbers
-     SET membership_level = ?,
-         lifetime_referred_sales = ?,
-         carry_forward_sales = ?,
-         total_earned_points = ?,
-         redeemed_points = ?,
-         available_points = ?,
-         referred_customers_count = ?,
-         updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(
-    tierInfo.level,
-    runningVerifiedSales,
-    carryForwardSales,
-    totalEarnedPoints,
-    redeemedPoints,
-    availablePoints,
-    distinctCustomers.size,
-    plumberId
-  );
+  await updateDoc('plumbers', { id: Number(plumberId) }, {
+    membership_level: tierInfo.level,
+    lifetime_referred_sales: runningVerifiedSales,
+    carry_forward_sales: carryForwardSales,
+    total_earned_points: totalEarnedPoints,
+    redeemed_points: redeemedPoints,
+    available_points: availablePoints,
+    referred_customers_count: distinctCustomers.size,
+  });
 
-  return db.prepare('SELECT * FROM plumbers WHERE id = ?').get(plumberId);
+  return await col('plumbers').findOne({ id: Number(plumberId) }, { projection: { _id: 0 } });
 }
 
-/**
- * Syncs an existing ALHRSH invoice payment/status change with its linked referred_sales record (if any).
- */
-export function syncReferredSaleFromInvoice(db, invoiceId, actor = null) {
-  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+export async function syncReferredSaleFromInvoice(_db, invoiceId, actor = null) {
+  const inv = await col('invoices').findOne({ id: Number(invoiceId) });
   if (!inv) return;
-  const refSale = db.prepare('SELECT * FROM referred_sales WHERE invoice_id = ?').get(invoiceId);
+  const refSale = await col('referred_sales').findOne({ invoice_id: Number(invoiceId) });
   if (!refSale) return;
 
-  db.prepare(
-    `UPDATE referred_sales
-     SET payment_status = ?, total_invoice_amount = ?, updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(inv.payment_status, roundMoney(inv.grand_total), refSale.id);
+  await updateDoc('referred_sales', { id: refSale.id }, {
+    payment_status: inv.payment_status,
+    total_invoice_amount: roundMoney(inv.grand_total),
+  });
 
-  recalculatePlumberLoyalty(db, refSale.plumber_id, actor);
+  await recalculatePlumberLoyalty(null, refSale.plumber_id, actor);
 }

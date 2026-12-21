@@ -1,3 +1,5 @@
+import { col } from './db.js';
+
 export const AVAILABLE_PERMISSIONS = [
   {
     key: 'create_invoices',
@@ -114,9 +116,9 @@ export function normalizePermissions(raw) {
   return [...new Set(raw.map((p) => String(p).trim()).filter((p) => valid.has(p)))];
 }
 
-export function resolveRolePermissions(db, roleName) {
+export async function resolveRolePermissions(_db, roleName) {
   if (roleName === 'Admin') return [...ALL_PERMISSION_KEYS];
-  const row = db.prepare('SELECT permissions_json FROM roles WHERE name = ?').get(roleName);
+  const row = await col('roles').findOne({ name: roleName });
   if (row) {
     try {
       const parsed = JSON.parse(row.permissions_json || '[]');

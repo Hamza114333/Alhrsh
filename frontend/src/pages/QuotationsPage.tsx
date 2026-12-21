@@ -370,48 +370,52 @@ export default function QuotationsPage({
 
   async function openEditQuotation(id: number) {
     setError('');
-    const res = await apiFetch<{ quotation: any; items: any[] }>(`/api/billing/quotations/${id}`);
-    restoredDiscountPairRef.current = `${res.quotation.customer_id}::${res.quotation.brand_id}`;
-    restoredPriceListRef.current = String(res.quotation.price_list_id);
-    setEditingId(id);
-    setCustomerId(String(res.quotation.customer_id));
-    setWalkinMode(Boolean(res.quotation.walkin_name || res.quotation.walkin_phone));
-    setWalkinName(res.quotation.walkin_name || '');
-    setWalkinPhone(res.quotation.walkin_phone || '');
-    setSaveAsCustomer(false);
-    setBrandId(String(res.quotation.brand_id));
-    setProductLineId('');
-    setPriceListId(String(res.quotation.price_list_id));
-    setDiscountPct(res.quotation.applied_discount_pct);
-    setDiscountSource('manual_override');
-    setAddDiscount(String(res.quotation.applied_discount_pct));
-    setQStatus(res.quotation.status === 'Converted' ? 'Approved' : res.quotation.status);
-    setValidUntil(res.quotation.valid_until || '');
-    setNotes(res.quotation.notes || '');
-    setStagedBrandProduct(null);
-    setStagedShopItem(null);
-    setCart(
-      res.items.map((it) => ({
-        key: `${it.id}-${it.brand_product_id || it.shop_item_id || 'x'}`,
-        brand_product_id: it.brand_product_id,
-        universal_product_id: it.universal_product_id,
-        is_shop_item: it.is_shop_item === 1,
-        shop_item_id: it.shop_item_id || null,
-        upc: it.upc,
-        product_name: it.product_name,
-        brand_name: it.brand_name,
-        unit: it.unit,
-        quantity: it.quantity,
-        list_price: it.list_price,
-        discount_pct: it.discount_pct,
-        discounted_unit_price: it.discounted_unit_price,
-        line_total: it.line_total,
-        is_manual_price: it.is_manual_price === 1,
-        is_custom_discount: it.is_shop_item === 1 || it.discount_pct !== res.quotation.applied_discount_pct,
-        manual_unit_price: it.is_manual_price === 1 ? it.discounted_unit_price : undefined,
-      }))
-    );
-    setEditorOpen(true);
+    try {
+      const res = await apiFetch<{ quotation: any; items: any[] }>(`/api/billing/quotations/${id}`);
+      restoredDiscountPairRef.current = `${res.quotation.customer_id}::${res.quotation.brand_id}`;
+      restoredPriceListRef.current = String(res.quotation.price_list_id);
+      setEditingId(id);
+      setCustomerId(String(res.quotation.customer_id));
+      setWalkinMode(Boolean(res.quotation.walkin_name || res.quotation.walkin_phone));
+      setWalkinName(res.quotation.walkin_name || '');
+      setWalkinPhone(res.quotation.walkin_phone || '');
+      setSaveAsCustomer(false);
+      setBrandId(String(res.quotation.brand_id));
+      setProductLineId('');
+      setPriceListId(String(res.quotation.price_list_id));
+      setDiscountPct(res.quotation.applied_discount_pct);
+      setDiscountSource('manual_override');
+      setAddDiscount(String(res.quotation.applied_discount_pct));
+      setQStatus(res.quotation.status === 'Converted' ? 'Approved' : res.quotation.status);
+      setValidUntil(res.quotation.valid_until || '');
+      setNotes(res.quotation.notes || '');
+      setStagedBrandProduct(null);
+      setStagedShopItem(null);
+      setCart(
+        res.items.map((it) => ({
+          key: `${it.id}-${it.brand_product_id || it.shop_item_id || 'x'}`,
+          brand_product_id: it.brand_product_id,
+          universal_product_id: it.universal_product_id,
+          is_shop_item: it.is_shop_item === 1,
+          shop_item_id: it.shop_item_id || null,
+          upc: it.upc,
+          product_name: it.product_name,
+          brand_name: it.brand_name,
+          unit: it.unit,
+          quantity: it.quantity,
+          list_price: it.list_price,
+          discount_pct: it.discount_pct,
+          discounted_unit_price: it.discounted_unit_price,
+          line_total: it.line_total,
+          is_manual_price: it.is_manual_price === 1,
+          is_custom_discount: it.is_shop_item === 1 || it.discount_pct !== res.quotation.applied_discount_pct,
+          manual_unit_price: it.is_manual_price === 1 ? it.discounted_unit_price : undefined,
+        }))
+      );
+      setEditorOpen(true);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to open quotation for editing.');
+    }
   }
 
   const filteredShopItems = useMemo(() => {
@@ -726,27 +730,37 @@ export default function QuotationsPage({
   }
 
   async function handleExportPdf(q: Quotation) {
-    const res = await apiFetch<{ quotation: any; items: any[] }>(`/api/billing/quotations/${q.id}`);
-    exportQuotationPdf(res.quotation, res.items, company);
+    setError('');
+    try {
+      const res = await apiFetch<{ quotation: any; items: any[] }>(`/api/billing/quotations/${q.id}`);
+      exportQuotationPdf(res.quotation, res.items, company);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to export quotation PDF.');
+    }
   }
 
   async function handleShareText(q: Quotation) {
-    const res = await apiFetch<{ quotation: any; items: any[] }>(`/api/billing/quotations/${q.id}`);
-    const lines = [
-      `*${company.company_name}*`,
-      `Quotation: ${res.quotation.quotation_number}`,
-      `Customer: ${res.quotation.customer_company || res.quotation.customer_name}`,
-      `Brand: ${res.quotation.brand_name}`,
-      `---`,
-      ...res.items.map(
-        (it: any, idx: number) =>
-          `${idx + 1}. ${it.product_name} x ${it.quantity} ${it.unit} = ${formatCurrency(it.line_total, sym)}`
-      ),
-      `---`,
-      `*Grand Total: ${formatCurrency(res.quotation.grand_total, sym)}*`,
-    ].join('\n');
-    await navigator.clipboard?.writeText(lines);
-    setSuccessMsg(`Copied ${q.quotation_number} summary to clipboard for WhatsApp / Email sharing.`);
+    setError('');
+    try {
+      const res = await apiFetch<{ quotation: any; items: any[] }>(`/api/billing/quotations/${q.id}`);
+      const lines = [
+        `*${company.company_name}*`,
+        `Quotation: ${res.quotation.quotation_number}`,
+        `Customer: ${res.quotation.customer_company || res.quotation.customer_name}`,
+        `Brand: ${res.quotation.brand_name}`,
+        `---`,
+        ...res.items.map(
+          (it: any, idx: number) =>
+            `${idx + 1}. ${it.product_name} x ${it.quantity} ${it.unit} = ${formatCurrency(it.line_total, sym)}`
+        ),
+        `---`,
+        `*Grand Total: ${formatCurrency(res.quotation.grand_total, sym)}*`,
+      ].join('\n');
+      await navigator.clipboard?.writeText(lines);
+      setSuccessMsg(`Copied ${q.quotation_number} summary to clipboard for WhatsApp / Email sharing.`);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to copy quotation summary.');
+    }
   }
 
   return (
