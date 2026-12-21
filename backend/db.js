@@ -471,7 +471,8 @@ export async function ensureDbReady() {
         });
         await mongoClient.connect();
       }
-      const dbName = (process.env.MONGODB_DB_NAME || 'alhrsh').trim() || 'alhrsh';
+      const rawDbName = String(process.env.MONGODB_DB_NAME || 'alhrsh').trim();
+      const dbName = !rawDbName || /[./\\ "$*<>:|?]/.test(rawDbName) ? 'alhrsh' : rawDbName;
       mongoDb = mongoClient.db(dbName);
       if (!dbSeeded) {
         await ensureIndexes();
