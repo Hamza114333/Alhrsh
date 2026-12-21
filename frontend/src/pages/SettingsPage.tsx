@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Settings, Shield, Database, ClipboardList, Download, Upload, Plus, CheckCircle2, Edit2, Trash2, KeyRound, Users, Cloud, RefreshCw, ExternalLink } from 'lucide-react';
+import { Settings, Shield, Database, ClipboardList, Download, Upload, Plus, CheckCircle2, Edit2, Trash2, KeyRound, Users } from 'lucide-react';
 import { apiFetch, downloadWithAuth } from '../api';
 import { hasPermission } from '../permissions';
 import { CompanySettings, PermissionMeta, RoleDefinition, User } from '../types';
@@ -21,24 +21,6 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
-
-  // MongoDB Atlas Cloud state
-  const [mongoConfig, setMongoConfig] = useState<{
-    masked_uri: string;
-    has_uri: boolean;
-    source?: string;
-    active_mode?: string;
-    db_name: string;
-    atlas_project_url: string;
-    auto_sync: boolean;
-    last_sync_at: string | null;
-    last_sync_status: string | null;
-  } | null>(null);
-  const [mongoUriInput, setMongoUriInput] = useState('');
-  const [mongoDbName, setMongoDbName] = useState('alhrsh');
-  const [mongoAtlasUrl, setMongoAtlasUrl] = useState('https://cloud.mongodb.com/v2/6b0fbc5875abf5808e96c518#/settings/groupSettings');
-  const [mongoAutoSync, setMongoAutoSync] = useState(false);
-  const [mongoBusy, setMongoBusy] = useState(false);
 
   // Create / Edit user modal
   const [showUserModal, setShowUserModal] = useState(false);
@@ -94,21 +76,11 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
     setAuditLogs(res.logs);
   }
 
-  async function loadMongoStatus() {
-    if (!isAdmin) return;
-    const res = await apiFetch<{ config: any }>('/api/mongodb/status');
-    setMongoConfig(res.config);
-    setMongoDbName(res.config.db_name || 'alhrsh');
-    setMongoAtlasUrl(
-      res.config.atlas_project_url || 'https://cloud.mongodb.com/v2/6b0fbc5875abf5808e96c518#/settings/groupSettings'
-    );
-    setMongoAutoSync(Boolean(res.config.auto_sync));
-  }
-
   useEffect(() => {
-    if (tab === 'users') loadUsersAndRoles().catch((e) => setErr(e.message));
-    if (tab === 'backup') loadMongoStatus().catch((e) => setErr(e.message));
-    if (tab === 'audit') loadAudit().catch((e) => setErr(e.message));
+    const controller = new AbortController();
+    if (tab === 'users') loadUsersAndRoles().catch((e) => { if (!controller.signal.aborted) setErr(e.message); });
+    if (tab === 'audit') loadAudit().catch((e) => { if (!controller.signal.aborted) setErr(e.message); });
+    return () => controller.abort();
   }, [tab]);
 
   async function saveCompanySettings(e: React.FormEvent) {
@@ -232,104 +204,6 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
     }
   }
 
-  async function saveMongoConfig(e: React.FormEvent) {
-    e.preventDefault();
-    setErr('');
-    setMsg('');
-    setMongoBusy(true);
-    try {
-      const payload: any = {
-        mongodb_db_name: mongoDbName,
-        mongodb_atlas_project_url: mongoAtlasUrl,
-        mongodb_auto_sync: mongoAutoSync,
-      };
-      if (mongoUriInput.trim()) {
-        payload.mongodb_uri = mongoUriInput.trim();
-      }
-      const res = await apiFetch<{ config: any }>('/api/mongodb/config', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      setMongoConfig(res.config);
-      setMongoUriInput('');
-      setMsg('MongoDB configuration saved.');
-    } catch (e: any) {
-      setErr(e.message);
-    } finally {
-      setMongoBusy(false);
-    }
-  }
-
-  async function handleTestMongo() {
-    setErr('');
-    setMsg('');
-    setMongoBusy(true);
-    try {
-      const res = await apiFetch<{ db_name: string; collection_count: number }>('/api/mongodb/test', {
-        method: 'POST',
-        body: JSON.stringify({
-          mongodb_uri: mongoUriInput.trim() || undefined,
-          mongodb_db_name: mongoDbName,
-        }),
-      });
-      setMsg(`Connected to MongoDB database "${res.db_name}" successfully (${res.collection_count} collection(s) found).`);
-    } catch (e: any) {
-      setErr(e.message);
-    } finally {
-      setMongoBusy(false);
-    }
-  }
-
-  async function handleSyncMongoNow() {
-    setErr('');
-    setMsg('');
-    setMongoBusy(true);
-    try {
-      if (mongoUriInput.trim()) {
-        await apiFetch('/api/mongodb/config', {
-          method: 'POST',
-          body: JSON.stringify({
-            mongodb_uri: mongoUriInput.trim(),
-            mongodb_db_name: mongoDbName,
-            mongodb_atlas_project_url: mongoAtlasUrl,
-            mongodb_auto_sync: mongoAutoSync,
-          }),
-        });
-        setMongoUriInput('');
-      }
-      const res = await apiFetch<{ db_name: string; counts: Record<string, number>; config: any }>('/api/mongodb/sync', {
-        method: 'POST',
-      });
-      setMongoConfig(res.config);
-      setMsg(
-        `Synced to MongoDB "${res.db_name}": ${res.counts.brands ?? 0} brands, ${res.counts.brand_products ?? 0} products, ${res.counts.invoices ?? 0} invoices, ${res.counts.quotations ?? 0} quotations, ${res.counts.customers ?? 0} customers.`
-      );
-    } catch (e: any) {
-      setErr(e.message);
-    } finally {
-      setMongoBusy(false);
-    }
-  }
-
-  async function handleRestoreMongo() {
-    if (!confirm('Restore full database from MongoDB Atlas? Current local data will be replaced by the MongoDB snapshot.')) return;
-    setErr('');
-    setMsg('');
-    setMongoBusy(true);
-    try {
-      const res = await apiFetch<{ db_name: string; counts: Record<string, number>; config: any }>('/api/mongodb/restore', {
-        method: 'POST',
-      });
-      setMongoConfig(res.config);
-      setMsg(`Database restored from MongoDB "${res.db_name}" (${res.counts.brand_products ?? 0} products, ${res.counts.invoices ?? 0} invoices).`);
-      onCompanyUpdated();
-    } catch (e: any) {
-      setErr(e.message);
-    } finally {
-      setMongoBusy(false);
-    }
-  }
-
   async function handleRestoreDb(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -385,7 +259,7 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
               tab === 'backup' ? 'bg-navy-800 text-white' : 'text-slate-700 hover:bg-slate-100'
             }`}
           >
-            <Database className="w-4 h-4" /> Backup &amp; MongoDB
+            <Database className="w-4 h-4" /> Database Backup
           </button>
         )}
         {canViewAudit && (
@@ -733,161 +607,6 @@ export default function SettingsPage({ user, company, onCompanyUpdated }: Props)
 
       {tab === 'backup' && isAdmin && (
         <div className="space-y-6 max-w-5xl">
-          {/* MongoDB Atlas Cloud Sync & Backup */}
-          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-            <div className="px-6 py-4 bg-gradient-to-r from-[#0b1f3a] to-[#122d52] text-white flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="font-semibold flex items-center gap-2 text-base">
-                  <Cloud className="w-5 h-5 text-emerald-300" />
-                  MongoDB Atlas Cloud Database Sync &amp; Backup
-                </h3>
-                <p className="text-xs text-blue-200 mt-0.5">
-                  Connect your MongoDB Atlas cluster so brands, products, price lists, invoices, quotations, customers &amp; roles sync to the cloud while local billing stays fast and offline-ready.
-                </p>
-              </div>
-              {mongoAtlasUrl && (
-                <a
-                  href={mongoAtlasUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 text-xs bg-white/10 hover:bg-white/20 text-white px-3 py-1.5 rounded-lg border border-white/20"
-                >
-                  Open Atlas Project <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              )}
-            </div>
-
-            <form onSubmit={saveMongoConfig} className="p-6 space-y-4">
-              <div className="bg-blue-50 border border-blue-200 rounded-lg p-3.5 text-xs text-blue-900 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-semibold">How to connect MongoDB Atlas (.env or UI):</div>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                      mongoConfig?.has_uri
-                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                        : 'bg-amber-100 text-amber-800 border border-amber-300'
-                    }`}
-                  >
-                    {mongoConfig?.source === 'env'
-                      ? 'MongoDB Primary (.env Active)'
-                      : mongoConfig?.has_uri
-                        ? 'MongoDB Connected (Settings)'
-                        : 'Waiting for MONGODB_URI in .env / Settings'}
-                  </span>
-                </div>
-                <div>
-                  1. Open your Atlas Project -&gt; <strong>Database</strong> -&gt; click <strong>Connect</strong> on your cluster -&gt; choose <strong>Drivers (Node.js)</strong>.
-                </div>
-                <div>
-                  2. Copy the URI starting with <code className="bg-white px-1 py-0.5 rounded border border-blue-200">mongodb+srv://...</code>, replace <code className="bg-white px-1 py-0.5 rounded border border-blue-200">&lt;db_password&gt;</code> with your database user password, and ensure <strong>Network Access</strong> allows your IP (or <code className="bg-white px-1 py-0.5 rounded border border-blue-200">0.0.0.0/0</code>).
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="md:col-span-2">
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-medium text-slate-700">MongoDB Connection String (URI)</label>
-                    {mongoConfig?.has_uri && (
-                      <span className="text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                        Saved: {mongoConfig.masked_uri}
-                      </span>
-                    )}
-                  </div>
-                  <input
-                    type="password"
-                    value={mongoUriInput}
-                    onChange={(e) => setMongoUriInput(e.target.value)}
-                    placeholder={
-                      mongoConfig?.has_uri
-                        ? 'Saved (enter a new mongodb+srv://... URI only if replacing)'
-                        : 'mongodb+srv://username:password@cluster0.xxxxx.mongodb.net/alhrsh'
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Database Name</label>
-                  <input
-                    type="text"
-                    value={mongoDbName}
-                    onChange={(e) => setMongoDbName(e.target.value)}
-                    placeholder="alhrsh"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Atlas Project Console Link (Optional)</label>
-                  <input
-                    type="url"
-                    value={mongoAtlasUrl}
-                    onChange={(e) => setMongoAtlasUrl(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs text-slate-600 bg-white"
-                  />
-                </div>
-                <label className="flex items-center gap-2.5 text-sm text-slate-800 cursor-pointer pt-4">
-                  <input
-                    type="checkbox"
-                    checked={mongoAutoSync}
-                    onChange={(e) => setMongoAutoSync(e.target.checked)}
-                  />
-                  <span>Auto-Sync changes to MongoDB after bills, quotations &amp; catalog updates</span>
-                </label>
-              </div>
-
-              {mongoConfig?.last_sync_at && (
-                <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    Last Sync: <strong>{new Date(mongoConfig.last_sync_at).toLocaleString()}</strong>
-                  </span>
-                  <span
-                    className={`font-medium ${
-                      mongoConfig.last_sync_status?.startsWith('Error') ? 'text-red-700' : 'text-emerald-700'
-                    }`}
-                  >
-                    {mongoConfig.last_sync_status || 'Ready'}
-                  </span>
-                </div>
-              )}
-
-              <div className="flex flex-wrap gap-2.5 pt-2">
-                <button
-                  type="submit"
-                  disabled={mongoBusy}
-                  className="inline-flex items-center gap-1.5 bg-navy-800 hover:bg-navy-900 text-white px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  <CheckCircle2 className="w-4 h-4" /> Save MongoDB Settings
-                </button>
-                <button
-                  type="button"
-                  onClick={handleTestMongo}
-                  disabled={mongoBusy}
-                  className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  Test Connection
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSyncMongoNow}
-                  disabled={mongoBusy || (!mongoConfig?.has_uri && !mongoUriInput.trim())}
-                  className="inline-flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-4 h-4 ${mongoBusy ? 'animate-spin' : ''}`} /> Sync All Data to MongoDB
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRestoreMongo}
-                  disabled={mongoBusy || !mongoConfig?.has_uri}
-                  className="inline-flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  Restore From MongoDB
-                </button>
-              </div>
-            </form>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div className="bg-white p-6 rounded-xl border border-slate-200 space-y-3">
               <h3 className="font-semibold text-slate-900 flex items-center gap-2">
