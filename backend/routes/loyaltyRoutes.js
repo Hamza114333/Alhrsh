@@ -3,7 +3,7 @@ import { col, insertDoc, logAudit, nowSqlDate, todayDate, updateDoc } from '../d
 import { hashPassword } from '../auth.js';
 import { requireAuth, requirePermission, requireRole } from '../middleware.js';
 import { roundMoney } from '../pricingHelper.js';
-import { getMembershipTierInfo, MEMBERSHIP_TIERS, recalculatePlumberLoyalty } from '../loyaltyEngine.js';
+import { getMembershipTierInfo, MEMBERSHIP_TIERS, recalculatePlumberLoyalty, roundPts } from '../loyaltyEngine.js';
 
 const router = express.Router();
 
@@ -88,7 +88,7 @@ router.get('/dashboard', requireAuth, requirePermission('manage_loyalty'), async
 
     const qualifyingSales = salesRows.filter((s) => s.transaction_status === 'Verified' && s.payment_status === 'Paid');
     const totalReferredSales = roundMoney(qualifyingSales.reduce((s, r) => s + Number(r.eligible_sales_amount || 0), 0));
-    const totalPointsIssued = qualifyingSales.reduce((s, r) => s + Number(r.points_earned || 0), 0);
+    const totalPointsIssued = roundPts(qualifyingSales.reduce((s, r) => s + Number(r.points_earned || 0), 0));
 
     const distinctCustomers = new Set();
     for (const s of qualifyingSales) {
@@ -127,7 +127,7 @@ router.get('/dashboard', requireAuth, requirePermission('manage_loyalty'), async
       const bucket = monthlyMap.get(ym);
       bucket.sales = roundMoney(bucket.sales + Number(s.eligible_sales_amount || 0));
       bucket.invoices += 1;
-      bucket.earned_points += Number(s.points_earned || 0);
+      bucket.earned_points = roundPts(bucket.earned_points + Number(s.points_earned || 0));
     }
     for (const r of approvedRedemptions) {
       const ym = (r.reviewed_at || r.requested_at || '').slice(0, 7);
@@ -169,7 +169,7 @@ router.get('/dashboard', requireAuth, requirePermission('manage_loyalty'), async
       const entry = topMap.get(s.plumber_id);
       if (!entry) continue;
       entry.sales = roundMoney(entry.sales + Number(s.eligible_sales_amount || 0));
-      entry.points += Number(s.points_earned || 0);
+      entry.points = roundPts(entry.points + Number(s.points_earned || 0));
       const ck = (s.customer_mobile || '').trim() || (s.customer_name || '').trim().toLowerCase();
       if (ck) entry.customers.add(ck);
     }
@@ -465,8 +465,8 @@ function buildPlumberAnalytics(transactions, redemptions) {
     if (isVerifiedPaid) {
       mRec.sales = roundMoney(mRec.sales + eligible);
       yRec.sales = roundMoney(yRec.sales + eligible);
-      mRec.earned_points += pts;
-      yRec.earned_points += pts;
+      mRec.earned_points = roundPts(mRec.earned_points + pts);
+      yRec.earned_points = roundPts(yRec.earned_points + pts);
       mRec.verified_invoices += 1;
       yRec.verified_invoices += 1;
     } else {
@@ -612,7 +612,8 @@ router.get('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), as
         .reduce((s, r) => s + Number(r.reward_value || 0), 0)
     );
 
-    const tierInfo = getMembershipTierInfo(plumber.lifetime_referred_sales);
+    const activeTierSales = plumber.tier_qualification_sales ?? plumber.lifetime_referred_sales;
+    const tierInfo = getMembershipTierInfo(activeTierSales, plumber.lifetime_referred_sales);
     const analytics = req.user.role === 'Admin' ? buildPlumberAnalytics(transactions, redemptions) : null;
 
     return res.status(200).json({
@@ -620,6 +621,7 @@ router.get('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), as
       tierInfo,
       stats: {
         total_referred_sales: plumber.lifetime_referred_sales,
+        tier_qualification_sales: activeTierSales,
         total_customers: plumber.referred_customers_count,
         total_earned_points: plumber.total_earned_points,
         available_points: plumber.available_points,

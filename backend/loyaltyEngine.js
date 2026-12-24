@@ -6,37 +6,57 @@ export const MEMBERSHIP_TIERS = [
     level: 'Bronze',
     label: 'BRONZE MEMBER',
     minSales: 0,
-    maxSales: 199999.99,
+    maxSales: 200000,
+    ratePer100: 1.0,
     nextLevel: 'Silver',
     nextThreshold: 200000,
-    benefits: ['Standard points (Rs. 100 = 1 Point)', 'Basic rewards access', 'Bronze membership badge'],
+    benefits: [
+      '1 Point per Rs. 100 on Bronze sales (Rs. 1 – Rs. 200,000)',
+      'Basic rewards access (1 Point = Rs. 1 Shopping Credit)',
+      'Bronze membership badge',
+    ],
   },
   {
     level: 'Silver',
     label: 'SILVER MEMBER',
     minSales: 200000,
-    maxSales: 499999.99,
+    maxSales: 500000,
+    ratePer100: 1.2,
     nextLevel: 'Gold',
     nextThreshold: 500000,
-    benefits: ['Special gifts', 'Silver membership badge', 'All Bronze benefits'],
+    benefits: [
+      '1.2 Points per Rs. 100 on Silver sales (Rs. 200,000 – Rs. 500,000)',
+      'Prior Rs. 200,000 bracket stays calculated at 1 Pt / Rs. 100',
+      'Silver membership badge & priority processing',
+    ],
   },
   {
     level: 'Gold',
     label: 'GOLD MEMBER',
     minSales: 500000,
-    maxSales: 999999.99,
+    maxSales: 1000000,
+    ratePer100: 1.5,
     nextLevel: 'Platinum',
     nextThreshold: 1000000,
-    benefits: ['Priority service', 'Exclusive gifts', 'Gold membership badge'],
+    benefits: [
+      '1.5 Points per Rs. 100 on Gold sales (Rs. 500,000 – Rs. 1,000,000)',
+      'Priority service & exclusive gifts',
+      'Gold membership badge',
+    ],
   },
   {
     level: 'Platinum',
     label: 'PLATINUM MEMBER',
     minSales: 1000000,
     maxSales: null,
+    ratePer100: 2.0,
     nextLevel: null,
     nextThreshold: null,
-    benefits: ['Premium rewards', 'Exclusive benefits', 'Priority support', 'Platinum membership badge'],
+    benefits: [
+      '2 Points per Rs. 100 on all sales above Rs. 1,000,000',
+      'VIP rewards & highest earning rate',
+      'Priority support & Platinum badge',
+    ],
   },
 ];
 
@@ -49,61 +69,173 @@ export const REWARD_MILESTONES_DEFAULTS = [
   { title: 'Platinum Elite Credit', required_points: 25000, shopping_credit: 25000, description: 'Redeem 25,000 points for Rs. 25,000 store shopping credit', sort_order: 6 },
 ];
 
-export function getMembershipTierInfo(lifetimeVerifiedSales) {
-  const sales = Math.max(0, Number(lifetimeVerifiedSales || 0));
+export function roundPts(n) {
+  return Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Progressive / marginal cumulative points curve:
+ * - Rs. 0 – 200,000        : 1.0 pt per Rs. 100 (max 2,000 pts)
+ * - Rs. 200,000 – 500,000  : 1.2 pts per Rs. 100 (+3,600 pts -> 5,600 cumulative)
+ * - Rs. 500,000 – 1,000,000: 1.5 pts per Rs. 100 (+7,500 pts -> 13,100 cumulative)
+ * - Above Rs. 1,000,000    : 2.0 pts per Rs. 100
+ */
+export function pointsForCumulativeSales(sales) {
+  const s = Math.max(0, Number(sales || 0));
+  let pts = 0;
+  const b1 = Math.min(s, 200000);
+  pts += (b1 / 100) * 1.0;
+  if (s > 200000) {
+    const b2 = Math.min(s - 200000, 300000);
+    pts += (b2 / 100) * 1.2;
+  }
+  if (s > 500000) {
+    const b3 = Math.min(s - 500000, 500000);
+    pts += (b3 / 100) * 1.5;
+  }
+  if (s > 1000000) {
+    const b4 = s - 1000000;
+    pts += (b4 / 100) * 2.0;
+  }
+  return roundPts(pts);
+}
+
+/**
+ * Exact inverse of pointsForCumulativeSales:
+ * Maps remaining available points (after withdrawals/redemptions) back to the active
+ * tier-qualification sales volume so withdrawals that drop a plumber into a lower
+ * category immediately switch their active category and future earning rate.
+ */
+export function salesForCumulativePoints(points) {
+  const p = Math.max(0, Number(points || 0));
+  if (p <= 2000) {
+    return roundMoney((p / 1.0) * 100);
+  }
+  if (p <= 5600) {
+    return roundMoney(200000 + ((p - 2000) / 1.2) * 100);
+  }
+  if (p <= 13100) {
+    return roundMoney(500000 + ((p - 5600) / 1.5) * 100);
+  }
+  return roundMoney(1000000 + ((p - 13100) / 2.0) * 100);
+}
+
+export function getMembershipTierInfo(activeTierSales, lifetimeVerifiedSales = null) {
+  const tierSales = Math.max(0, Number(activeTierSales || 0));
+  const grossLifetime = lifetimeVerifiedSales !== null ? Math.max(0, Number(lifetimeVerifiedSales || 0)) : tierSales;
   let current = MEMBERSHIP_TIERS[0];
   for (const tier of MEMBERSHIP_TIERS) {
-    if (sales >= tier.minSales) {
+    if (tierSales >= tier.minSales) {
       current = tier;
     }
   }
-  const remainingToNext = current.nextThreshold !== null ? Math.max(0, roundMoney(current.nextThreshold - sales)) : 0;
+  const remainingToNext = current.nextThreshold !== null ? Math.max(0, roundMoney(current.nextThreshold - tierSales)) : 0;
   let progressPct = 100;
   if (current.nextThreshold !== null) {
     const span = current.nextThreshold - current.minSales;
-    const progressed = sales - current.minSales;
+    const progressed = tierSales - current.minSales;
     progressPct = span > 0 ? Math.min(100, Math.max(0, Math.round((progressed / span) * 1000) / 10)) : 100;
   }
   return {
     ...current,
-    lifetimeSales: roundMoney(sales),
+    lifetimeSales: roundMoney(tierSales),
+    grossLifetimeSales: roundMoney(grossLifetime),
     remainingToNext,
     progressPct,
   };
 }
 
 /**
- * Recomputes a plumber's verified referred sales, carry-forward amount,
- * per-invoice earned points (Rs. 100 = 1 complete point with remainder carry-forward),
- * automatic reversals on Cancelled/Returned/Unpaid sales, available points,
- * and automatic membership tier upgrade.
+ * Chronologically replays all verified+paid referred sales AND approved redemptions (withdrawals):
+ * - Sales earn marginal slab points ONLY on the portion falling inside each bracket:
+ *   Bronze (0–200k): 1.0 / 100, Silver (200k–500k): 1.2 / 100, Gold (500k–1M): 1.5 / 100, Platinum (>1M): 2.0 / 100
+ * - Approved withdrawals/redemptions deduct points and move activeTierSales down via salesForCumulativePoints(availablePoints),
+ *   so if a plumber drops to a lower tier, their badge & subsequent sales calculate at that lower category's rate.
+ * - Cancelled, Returned, or Unpaid sales earn 0 points and trigger automatic reversals in points_ledger.
  */
 export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
-  const plumber = await col('plumbers').findOne({ id: Number(plumberId) });
+  const pId = Number(plumberId);
+  const plumber = await col('plumbers').findOne({ id: pId });
   if (!plumber) return null;
 
-  const sales = await findAll('referred_sales', { plumber_id: Number(plumberId) }, { invoice_date: 1, id: 1 });
+  const [sales, approvedRedemptions] = await Promise.all([
+    findAll('referred_sales', { plumber_id: pId }, { invoice_date: 1, id: 1 }),
+    findAll('reward_redemptions', { plumber_id: pId, status: 'Approved' }, { reviewed_at: 1, requested_at: 1, id: 1 }),
+  ]);
 
-  let runningVerifiedSales = 0;
   const distinctCustomers = new Set();
+  const events = [];
 
   for (const sale of sales) {
     const isActiveQualifying = sale.transaction_status === 'Verified' && sale.payment_status === 'Paid';
-
     if (isActiveQualifying) {
       const custKey = (sale.customer_mobile || '').trim() || (sale.customer_name || '').trim().toLowerCase();
       if (custKey) distinctCustomers.add(custKey);
+      events.push({
+        kind: 'sale',
+        date: String(sale.invoice_date || sale.created_at || '').slice(0, 10),
+        order: 1,
+        seq: Number(sale.id || 0),
+        sale,
+      });
+    } else {
+      if (sale.points_credited === 1 && Number(sale.points_earned || 0) > 0) {
+        const revPts = -Math.abs(Number(sale.points_earned || 0));
+        await insertDoc('points_ledger', {
+          plumber_id: pId,
+          referred_sale_id: sale.id,
+          redemption_id: null,
+          entry_type: 'REVERSAL',
+          points: revPts,
+          eligible_amount: Number(sale.eligible_sales_amount || 0),
+          description: `Reversed ${Math.abs(revPts)} pts for ${sale.invoice_number} (${sale.transaction_status} / ${sale.payment_status})`,
+          created_by: actor?.id ?? null,
+        });
+      }
+      if (Number(sale.points_earned || 0) !== 0 || Number(sale.points_credited || 0) !== 0) {
+        await updateDoc('referred_sales', { id: sale.id }, { points_earned: 0, points_credited: 0 });
+      }
+    }
+  }
 
+  for (const red of approvedRedemptions) {
+    events.push({
+      kind: 'redemption',
+      date: String(red.reviewed_at || red.requested_at || '').slice(0, 10),
+      order: 2,
+      seq: Number(red.id || 0),
+      redemption: red,
+    });
+  }
+
+  events.sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order || a.seq - b.seq);
+
+  let runningVerifiedSales = 0;
+  let activeTierSales = 0;
+  let totalEarnedPoints = 0;
+  let redeemedPoints = 0;
+  let availablePoints = 0;
+
+  for (const ev of events) {
+    if (ev.kind === 'sale') {
+      const sale = ev.sale;
       const eligible = Math.max(0, roundMoney(sale.eligible_sales_amount || 0));
-      const prevTotalPoints = Math.floor(runningVerifiedSales / 100);
-      runningVerifiedSales = roundMoney(runningVerifiedSales + eligible);
-      const newTotalPoints = Math.floor(runningVerifiedSales / 100);
-      const salePoints = Math.max(0, newTotalPoints - prevTotalPoints);
+      const prevPts = pointsForCumulativeSales(activeTierSales);
+      activeTierSales = roundMoney(activeTierSales + eligible);
+      const nextPts = pointsForCumulativeSales(activeTierSales);
+      const salePoints = Math.max(0, roundPts(nextPts - prevPts));
 
-      if (sale.points_credited === 0) {
+      runningVerifiedSales = roundMoney(runningVerifiedSales + eligible);
+      totalEarnedPoints = roundPts(totalEarnedPoints + salePoints);
+      availablePoints = roundPts(availablePoints + salePoints);
+
+      const prevCredited = Number(sale.points_credited || 0);
+      const prevEarned = roundPts(Number(sale.points_earned || 0));
+
+      if (prevCredited === 0) {
         if (salePoints > 0) {
           await insertDoc('points_ledger', {
-            plumber_id: Number(plumberId),
+            plumber_id: pId,
             referred_sale_id: sale.id,
             redemption_id: null,
             entry_type: 'EARN',
@@ -114,60 +246,44 @@ export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
           });
         }
         await updateDoc('referred_sales', { id: sale.id }, { points_earned: salePoints, points_credited: 1 });
-      } else if (sale.points_earned !== salePoints) {
-        const diff = salePoints - Number(sale.points_earned || 0);
+      } else if (Math.abs(prevEarned - salePoints) > 0.001) {
+        const diff = roundPts(salePoints - prevEarned);
         if (diff !== 0) {
           await insertDoc('points_ledger', {
-            plumber_id: Number(plumberId),
+            plumber_id: pId,
             referred_sale_id: sale.id,
             redemption_id: null,
             entry_type: diff > 0 ? 'EARN' : 'REVERSAL',
             points: diff,
             eligible_amount: eligible,
-            description: `Adjusted ${diff > 0 ? '+' : ''}${diff} pts on ${sale.invoice_number} after recalculation`,
+            description: `Adjusted ${diff > 0 ? '+' : ''}${diff} pts on ${sale.invoice_number} after slab/withdrawal recalculation`,
             created_by: actor?.id ?? null,
           });
         }
         await updateDoc('referred_sales', { id: sale.id }, { points_earned: salePoints, points_credited: 1 });
       }
     } else {
-      if (sale.points_credited === 1 && Number(sale.points_earned || 0) > 0) {
-        const revPts = -Math.abs(Number(sale.points_earned || 0));
-        await insertDoc('points_ledger', {
-          plumber_id: Number(plumberId),
-          referred_sale_id: sale.id,
-          redemption_id: null,
-          entry_type: 'REVERSAL',
-          points: revPts,
-          eligible_amount: Number(sale.eligible_sales_amount || 0),
-          description: `Reversed ${Math.abs(revPts)} pts for ${sale.invoice_number} (${sale.transaction_status} / ${sale.payment_status})`,
-          created_by: actor?.id ?? null,
-        });
-      }
-      if (sale.points_earned !== 0 || sale.points_credited !== 0) {
-        await updateDoc('referred_sales', { id: sale.id }, { points_earned: 0, points_credited: 0 });
-      }
+      const wPts = Math.max(0, roundPts(Number(ev.redemption.required_points || 0)));
+      redeemedPoints = roundPts(redeemedPoints + wPts);
+      availablePoints = roundPts(Math.max(0, availablePoints - wPts));
+      activeTierSales = salesForCumulativePoints(availablePoints);
     }
   }
 
-  const totalEarnedPoints = Math.floor(runningVerifiedSales / 100);
-  const carryForwardSales = roundMoney(runningVerifiedSales - totalEarnedPoints * 100);
-  const approvedRedemptions = await findAll('reward_redemptions', { plumber_id: Number(plumberId), status: 'Approved' });
-  const redeemedPoints = approvedRedemptions.reduce((s, r) => s + Number(r.required_points || 0), 0);
-  const availablePoints = totalEarnedPoints - redeemedPoints;
-  const tierInfo = getMembershipTierInfo(runningVerifiedSales);
+  const tierInfo = getMembershipTierInfo(activeTierSales, runningVerifiedSales);
 
-  await updateDoc('plumbers', { id: Number(plumberId) }, {
+  await updateDoc('plumbers', { id: pId }, {
     membership_level: tierInfo.level,
     lifetime_referred_sales: runningVerifiedSales,
-    carry_forward_sales: carryForwardSales,
+    tier_qualification_sales: activeTierSales,
+    carry_forward_sales: 0,
     total_earned_points: totalEarnedPoints,
     redeemed_points: redeemedPoints,
     available_points: availablePoints,
     referred_customers_count: distinctCustomers.size,
   });
 
-  return await col('plumbers').findOne({ id: Number(plumberId) }, { projection: { _id: 0 } });
+  return await col('plumbers').findOne({ id: pId }, { projection: { _id: 0 } });
 }
 
 export async function syncReferredSaleFromInvoice(_db, invoiceId, actor = null) {

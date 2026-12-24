@@ -282,6 +282,7 @@ export interface PlumberSummary {
   total_earned_points: number;
   redeemed_points: number;
   available_points: number;
+  tier_qualification_sales?: number;
   referred_customers_count: number;
   pending_redemptions?: number;
   notes?: string;
@@ -292,10 +293,12 @@ export interface MembershipTierInfo {
   label: string;
   minSales: number;
   maxSales: number | null;
+  ratePer100?: number;
   nextLevel: MembershipLevel | null;
   nextThreshold: number | null;
   benefits: string[];
   lifetimeSales: number;
+  grossLifetimeSales?: number;
   remainingToNext: number;
   progressPct: number;
 }

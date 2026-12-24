@@ -390,7 +390,9 @@ export default function PlumberProfilePage({
           <div className="bg-white p-4 rounded-xl border border-slate-200">
             <div className="text-xs text-slate-500">Total Referred Sales</div>
             <div className="text-xl font-bold text-navy-900 mt-1">{formatRs(stats.total_referred_sales, currencySymbol)}</div>
-            <div className="text-[11px] text-slate-400 mt-0.5">Carry-forward: {formatRs(stats.carry_forward_sales, currencySymbol)}</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              Active tier sales: {formatRs(tierInfo.lifetimeSales, currencySymbol)}
+            </div>
           </div>
           <div className="bg-white p-4 rounded-xl border border-slate-200">
             <div className="text-xs text-slate-500">Total Customers</div>
@@ -400,7 +402,7 @@ export default function PlumberProfilePage({
           <div className="bg-white p-4 rounded-xl border border-slate-200">
             <div className="text-xs text-slate-500">Total Earned Points</div>
             <div className="text-xl font-bold text-blue-700 mt-1">{formatNumber(stats.total_earned_points)} pts</div>
-            <div className="text-[11px] text-slate-400 mt-0.5">Rs. 100 = 1 Point</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">Current Rate: {tierInfo.ratePer100 ?? 1} pts / Rs. 100</div>
           </div>
           <div className="bg-emerald-50 p-4 rounded-xl border border-emerald-200">
             <div className="text-xs text-emerald-800 font-medium">Available Points</div>

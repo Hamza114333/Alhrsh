@@ -2,19 +2,24 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Award,
   BarChart3,
+  Calculator,
   Camera,
   CheckCircle2,
   Coins,
+  Crown,
   Edit3,
   Eye,
   Filter,
+  Flame,
   Gift,
   Plus,
   Receipt,
   RotateCcw,
   Search,
   ShieldCheck,
+  Sparkles,
   TrendingUp,
+  Trophy,
   UserCheck,
   UserPlus,
   Users,
@@ -31,7 +36,9 @@ import {
   MonthlySalesBarChart,
   PartialReturnModal,
   PlumberAvatar,
+  PointsSlabSimulator,
   RegistrationsTrendChart,
+  TierRateCardsStrip,
   formatNumber,
   formatRs,
   resizeImageToDataUrl,
@@ -66,6 +73,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
   const [filterLevel, setFilterLevel] = useState('All');
   const [dashData, setDashData] = useState<any>(null);
   const [loadingDash, setLoadingDash] = useState(false);
+  const [showSimulator, setShowSimulator] = useState(false);
 
   // Plumbers directory state
   const [plumbers, setPlumbers] = useState<PlumberSummary[]>([]);
@@ -497,35 +505,55 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2.5">
-            <Award className="w-7 h-7 text-blue-700" />
-            Plumber Loyalty &amp; Rewards Management
-          </h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Manage plumber referrals, points policy (Rs. 100 = 1 Pt = Rs. 1 Credit), membership tiers &amp; reward redemptions
-          </p>
-        </div>
+      {/* Vibrant Gradient Hero Header */}
+      <div className="rounded-2xl bg-gradient-to-r from-[#0b1f3a] via-[#13325c] to-[#1e3a8a] text-white p-5 sm:p-6 shadow-lg border border-blue-900/40">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3.5">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-amber-950 flex items-center justify-center shadow-md shrink-0">
+              <Trophy className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">
+                  Plumber Loyalty &amp; Rewards Hub
+                </h1>
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/15 text-amber-200 border border-white/20">
+                  <Sparkles className="w-3 h-3" /> Slab Points Active
+                </span>
+              </div>
+              <p className="text-xs sm:text-sm text-blue-100 mt-1">
+                Bronze (1 pt) • Silver (1.2 pts) • Gold (1.5 pts) • Platinum (2 pts) per Rs. 100 within each bracket — withdrawals adjust active tier.
+              </p>
+            </div>
+          </div>
 
-        <div className="flex flex-wrap gap-2">
-          <button
-            onClick={openNewSaleModal}
-            className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 text-navy-900 border border-slate-300 px-3.5 py-2 rounded-lg text-sm font-medium shadow-xs cursor-pointer"
-          >
-            <Receipt className="w-4 h-4 text-blue-700" />
-            Record Referred Sale
-          </button>
-          <button
-            onClick={openNewPlumberModal}
-            className="inline-flex items-center gap-1.5 bg-navy-800 hover:bg-navy-900 text-white px-4 py-2 rounded-lg text-sm font-semibold shadow-sm cursor-pointer"
-          >
-            <UserPlus className="w-4 h-4" />
-            Register Plumber
-          </button>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <button
+              onClick={() => setShowSimulator((s) => !s)}
+              className="inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/25 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer transition"
+            >
+              <Calculator className="w-4 h-4 text-amber-300" />
+              {showSimulator ? 'Hide Calculator' : 'Slab Calculator'}
+            </button>
+            <button
+              onClick={openNewSaleModal}
+              className="inline-flex items-center gap-1.5 bg-white/95 hover:bg-white text-navy-900 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold shadow-sm cursor-pointer transition"
+            >
+              <Receipt className="w-4 h-4 text-blue-700" />
+              Record Sale
+            </button>
+            <button
+              onClick={openNewPlumberModal}
+              className="inline-flex items-center gap-1.5 bg-gradient-to-r from-amber-400 to-yellow-400 hover:from-amber-300 hover:to-yellow-300 text-amber-950 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold shadow-sm cursor-pointer transition"
+            >
+              <UserPlus className="w-4 h-4" />
+              Register Plumber
+            </button>
+          </div>
         </div>
       </div>
+
+      {showSimulator && <PointsSlabSimulator currencySymbol={currencySymbol} />}
 
       {/* Navigation Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
@@ -580,90 +608,148 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
       {/* ==================== TAB 1: OVERVIEW & ANALYTICS ==================== */}
       {tab === 'overview' && (
         <div className="space-y-6">
+          {/* Interactive Tier & Slab Earning Strip (Click any tier to filter) */}
+          <TierRateCardsStrip
+            activeLevel={filterLevel as MembershipLevel | 'All'}
+            onSelectLevel={(lvl) => setFilterLevel(lvl)}
+            showFilterHint
+          />
+
           {/* Filters Bar */}
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-end gap-3">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mr-2 self-center">
-              <Filter className="w-4 h-4 text-blue-700" />
-              Dashboard Filters:
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 mb-1">From Date</label>
-              <input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 mb-1">To Date</label>
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 mb-1">Month</label>
-              <select
-                value={filterMonth}
-                onChange={(e) => setFilterMonth(e.target.value)}
-                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
-              >
-                <option value="">All Months</option>
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-end justify-between gap-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mr-1 self-center">
+                <Filter className="w-4 h-4 text-blue-700" />
+                Filters:
+              </div>
+              <div className="flex items-center gap-1.5 self-center">
                 {[
-                  ['01', 'January'], ['02', 'February'], ['03', 'March'], ['04', 'April'],
-                  ['05', 'May'], ['06', 'June'], ['07', 'July'], ['08', 'August'],
-                  ['09', 'September'], ['10', 'October'], ['11', 'November'], ['12', 'December'],
-                ].map(([v, l]) => (
-                  <option key={v} value={v}>
-                    {l}
-                  </option>
+                  {
+                    label: 'All Time',
+                    active: !dateFrom && !dateTo && !filterMonth && !filterYear,
+                    apply: () => {
+                      setDateFrom('');
+                      setDateTo('');
+                      setFilterMonth('');
+                      setFilterYear('');
+                    },
+                  },
+                  {
+                    label: 'This Month',
+                    active: filterMonth === String(new Date().getMonth() + 1).padStart(2, '0') && filterYear === String(new Date().getFullYear()),
+                    apply: () => {
+                      const now = new Date();
+                      setDateFrom('');
+                      setDateTo('');
+                      setFilterYear(String(now.getFullYear()));
+                      setFilterMonth(String(now.getMonth() + 1).padStart(2, '0'));
+                    },
+                  },
+                  {
+                    label: 'This Year',
+                    active: !filterMonth && filterYear === String(new Date().getFullYear()),
+                    apply: () => {
+                      setDateFrom('');
+                      setDateTo('');
+                      setFilterMonth('');
+                      setFilterYear(String(new Date().getFullYear()));
+                    },
+                  },
+                ].map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={p.apply}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                      p.active ? 'bg-navy-900 text-white shadow-2xs' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
                 ))}
-              </select>
+              </div>
             </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 mb-1">Year</label>
-              <select
-                value={filterYear}
-                onChange={(e) => setFilterYear(e.target.value)}
-                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
-              >
-                <option value="">All Years</option>
-                <option value="2025">2025</option>
-                <option value="2026">2026</option>
-                <option value="2027">2027</option>
-              </select>
+
+            <div className="flex flex-wrap items-end gap-2.5">
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">From</label>
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">To</label>
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Month</label>
+                <select
+                  value={filterMonth}
+                  onChange={(e) => setFilterMonth(e.target.value)}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                >
+                  <option value="">All Months</option>
+                  {[
+                    ['01', 'January'], ['02', 'February'], ['03', 'March'], ['04', 'April'],
+                    ['05', 'May'], ['06', 'June'], ['07', 'July'], ['08', 'August'],
+                    ['09', 'September'], ['10', 'October'], ['11', 'November'], ['12', 'December'],
+                  ].map(([v, l]) => (
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Year</label>
+                <select
+                  value={filterYear}
+                  onChange={(e) => setFilterYear(e.target.value)}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                >
+                  <option value="">All Years</option>
+                  <option value="2025">2025</option>
+                  <option value="2026">2026</option>
+                  <option value="2027">2027</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Membership</label>
+                <select
+                  value={filterLevel}
+                  onChange={(e) => setFilterLevel(e.target.value)}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                >
+                  <option value="All">All Levels</option>
+                  <option value="Bronze">Bronze</option>
+                  <option value="Silver">Silver</option>
+                  <option value="Gold">Gold</option>
+                  <option value="Platinum">Platinum</option>
+                </select>
+              </div>
+              {(dateFrom || dateTo || filterMonth || filterYear || filterLevel !== 'All') && (
+                <button
+                  onClick={() => {
+                    setDateFrom('');
+                    setDateTo('');
+                    setFilterMonth('');
+                    setFilterYear('');
+                    setFilterLevel('All');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 cursor-pointer"
+                >
+                  Reset
+                </button>
+              )}
             </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 mb-1">Membership Level</label>
-              <select
-                value={filterLevel}
-                onChange={(e) => setFilterLevel(e.target.value)}
-                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
-              >
-                <option value="All">All Levels</option>
-                <option value="Bronze">Bronze</option>
-                <option value="Silver">Silver</option>
-                <option value="Gold">Gold</option>
-                <option value="Platinum">Platinum</option>
-              </select>
-            </div>
-            {(dateFrom || dateTo || filterMonth || filterYear || filterLevel !== 'All') && (
-              <button
-                onClick={() => {
-                  setDateFrom('');
-                  setDateTo('');
-                  setFilterMonth('');
-                  setFilterYear('');
-                  setFilterLevel('All');
-                }}
-                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700 cursor-pointer"
-              >
-                Reset Filters
-              </button>
-            )}
           </div>
 
           {/* Pending Actions Alert */}
@@ -704,162 +790,223 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
             </div>
           )}
 
-          {/* 8 Required KPI Summary Cards */}
+          {/* 8 Interactive KPI Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {[
               {
                 label: 'Total Registered Plumbers',
                 value: formatNumber(kpis.totalRegisteredPlumbers),
-                sub: 'Loyalty program members',
+                sub: 'Click to view all plumbers',
                 icon: Users,
-                tone: 'bg-blue-50 text-blue-700 border-blue-200',
+                iconBg: 'bg-gradient-to-br from-blue-600 to-indigo-600 text-white',
+                border: 'border-blue-200/80 hover:border-blue-400',
+                onClick: () => setTab('plumbers'),
               },
               {
                 label: 'Active Plumbers',
                 value: formatNumber(kpis.activePlumbers),
                 sub: `${Math.max(0, (kpis.totalRegisteredPlumbers || 0) - (kpis.activePlumbers || 0))} inactive / suspended`,
                 icon: UserCheck,
-                tone: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                iconBg: 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white',
+                border: 'border-emerald-200/80 hover:border-emerald-400',
+                onClick: () => {
+                  setPlumberStatusFilter('Active');
+                  setTab('plumbers');
+                },
               },
               {
                 label: 'Total Referred Sales',
                 value: formatRs(kpis.totalReferredSales, currencySymbol),
                 sub: 'Verified & paid eligible sales',
                 icon: TrendingUp,
-                tone: 'bg-navy-900 text-white border-navy-900',
+                iconBg: 'bg-gradient-to-br from-navy-800 to-blue-700 text-white',
+                border: 'border-slate-300 hover:border-navy-600',
+                onClick: () => setTab('sales'),
               },
               {
                 label: 'Total Points Issued',
                 value: `${formatNumber(kpis.totalPointsIssued)} pts`,
                 sub: `Worth ${formatRs(kpis.totalPointsIssued, currencySymbol)}`,
                 icon: Coins,
-                tone: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+                iconBg: 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white',
+                border: 'border-indigo-200/80 hover:border-indigo-400',
+                onClick: () => setTab('sales'),
               },
               {
                 label: 'Total Points Redeemed',
                 value: `${formatNumber(kpis.totalPointsRedeemed)} pts`,
                 sub: 'Approved reward claims',
                 icon: Gift,
-                tone: 'bg-amber-50 text-amber-700 border-amber-200',
+                iconBg: 'bg-gradient-to-br from-amber-500 to-orange-600 text-white',
+                border: 'border-amber-200/80 hover:border-amber-400',
+                onClick: () => setTab('redemptions'),
               },
               {
-                label: 'Total Outstanding Points',
+                label: 'Outstanding Points',
                 value: `${formatNumber(kpis.totalOutstandingPoints)} pts`,
-                sub: `Liability: ${formatRs(kpis.totalOutstandingPoints, currencySymbol)}`,
+                sub: `Credit Liability: ${formatRs(kpis.totalOutstandingPoints, currencySymbol)}`,
                 icon: Award,
-                tone: 'bg-cyan-50 text-cyan-800 border-cyan-200',
+                iconBg: 'bg-gradient-to-br from-cyan-500 to-sky-600 text-white',
+                border: 'border-cyan-200/80 hover:border-cyan-400',
+                onClick: () => setTab('plumbers'),
               },
               {
-                label: 'Total Customers Referred',
+                label: 'Customers Referred',
                 value: formatNumber(kpis.totalCustomersReferred),
                 sub: 'Unique verified customers',
                 icon: ShieldCheck,
-                tone: 'bg-violet-50 text-violet-700 border-violet-200',
+                iconBg: 'bg-gradient-to-br from-purple-500 to-fuchsia-600 text-white',
+                border: 'border-purple-200/80 hover:border-purple-400',
+                onClick: () => setTab('sales'),
               },
               {
-                label: 'Total Rewards Redeemed',
+                label: 'Rewards Claimed Value',
                 value: formatRs(kpis.totalRewardsRedeemedValue, currencySymbol),
-                sub: `${formatNumber(kpis.totalRewardsRedeemedCount)} reward(s) claimed`,
+                sub: `${formatNumber(kpis.totalRewardsRedeemedCount)} reward(s) approved`,
                 icon: CheckCircle2,
-                tone: 'bg-teal-50 text-teal-700 border-teal-200',
+                iconBg: 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white',
+                border: 'border-teal-200/80 hover:border-teal-400',
+                onClick: () => setTab('redemptions'),
               },
             ].map((card) => {
               const Icon = card.icon;
               return (
-                <div key={card.label} className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs flex items-start justify-between gap-3">
+                <button
+                  type="button"
+                  key={card.label}
+                  onClick={card.onClick}
+                  className={`text-left bg-white rounded-2xl border ${card.border} p-4 shadow-xs hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 flex items-start justify-between gap-3 cursor-pointer`}
+                >
                   <div className="min-w-0">
-                    <div className="text-xs font-medium text-slate-500">{card.label}</div>
-                    <div className="text-2xl font-bold text-slate-900 mt-1 truncate">{loadingDash ? '...' : card.value}</div>
+                    <div className="text-xs font-semibold text-slate-500">{card.label}</div>
+                    <div className="text-2xl font-extrabold text-slate-900 mt-1 truncate">{loadingDash ? '...' : card.value}</div>
                     <div className="text-[11px] text-slate-400 mt-0.5">{card.sub}</div>
                   </div>
-                  <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${card.tone}`}>
+                  <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 shadow-sm ${card.iconBg}`}>
                     <Icon className="w-5 h-5" />
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
 
-          {/* 5 Required Graphical Representations */}
+          {/* 5 Interactive Graphical Representations */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* 1. Monthly Referred Sales */}
-            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
               <div className="flex items-center justify-between mb-2">
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm">Monthly Referred Sales</h3>
-                  <p className="text-xs text-slate-400">Verified paid eligible sales by month</p>
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center">
+                    <TrendingUp className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-slate-900 text-sm">Monthly Referred Sales</h3>
+                    <p className="text-xs text-slate-400">Verified paid eligible sales by month</p>
+                  </div>
                 </div>
               </div>
               <MonthlySalesBarChart data={charts.monthlySeries || []} currencySymbol={currencySymbol} />
             </div>
 
-            {/* 2. Monthly Points Distribution */}
-            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
-              <div className="mb-2">
-                <h3 className="font-bold text-slate-900 text-sm">Monthly Points Distribution</h3>
-                <p className="text-xs text-slate-400">Points issued vs redeemed across months</p>
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+              <div className="flex items-center gap-2.5 mb-2">
+                <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                  <Coins className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">Monthly Points Distribution</h3>
+                  <p className="text-xs text-slate-400">Slab points issued vs redeemed across months</p>
+                </div>
               </div>
               <MonthlyPointsChart data={charts.monthlySeries || []} />
             </div>
 
-            {/* 3. New Plumber Registrations */}
-            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
-              <div className="mb-2">
-                <h3 className="font-bold text-slate-900 text-sm">New Plumber Registrations</h3>
-                <p className="text-xs text-slate-400">Monthly onboarding growth</p>
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+              <div className="flex items-center gap-2.5 mb-2">
+                <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center">
+                  <UserPlus className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">New Plumber Registrations</h3>
+                  <p className="text-xs text-slate-400">Monthly onboarding growth</p>
+                </div>
               </div>
               <RegistrationsTrendChart data={charts.newPlumberRegistrations || []} />
             </div>
 
-            {/* 4. Membership Level Distribution */}
-            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
-              <div className="mb-2">
-                <h3 className="font-bold text-slate-900 text-sm">Membership Level Distribution</h3>
-                <p className="text-xs text-slate-400">Breakdown across Bronze, Silver, Gold &amp; Platinum</p>
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
+                    <Crown className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-slate-900 text-sm">Membership Level Distribution</h3>
+                    <p className="text-xs text-slate-400">Click any tier to filter dashboard</p>
+                  </div>
+                </div>
               </div>
-              <MembershipDonutChart data={charts.membershipDistribution || []} />
+              <MembershipDonutChart
+                data={charts.membershipDistribution || []}
+                activeLevel={filterLevel as MembershipLevel | 'All'}
+                onSelectLevel={(lvl) => setFilterLevel(lvl)}
+              />
             </div>
           </div>
 
-          {/* 5. Top Performing Plumbers */}
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+          {/* 5. Top Performing Plumbers Leaderboard */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
             <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="font-bold text-slate-900 text-sm">Top Performing Plumbers</h3>
-                <p className="text-xs text-slate-400">Click any plumber to open their full performance profile</p>
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-xs">
+                  <Flame className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">Top Performing Plumbers Leaderboard</h3>
+                  <p className="text-xs text-slate-400">Click any plumber to open their full performance profile &amp; graphs</p>
+                </div>
               </div>
               <button onClick={() => setTab('plumbers')} className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer">
-                View All Plumbers
+                View All Plumbers →
               </button>
             </div>
             <div className="space-y-3">
               {(charts.topPerformingPlumbers || []).map((tp: any, idx: number) => {
                 const topMax = Math.max(...(charts.topPerformingPlumbers || []).map((x: any) => x.sales), 1);
                 const barPct = Math.max(4, Math.round((tp.sales / topMax) * 100));
+                const rankBadge =
+                  idx === 0
+                    ? 'bg-gradient-to-br from-yellow-400 to-amber-500 text-amber-950 ring-2 ring-yellow-200'
+                    : idx === 1
+                      ? 'bg-gradient-to-br from-slate-300 to-slate-400 text-slate-900'
+                      : idx === 2
+                        ? 'bg-gradient-to-br from-amber-700 to-orange-800 text-white'
+                        : 'bg-navy-900 text-white';
                 return (
                   <button
                     key={tp.id}
                     onClick={() => setSelectedPlumberId(tp.id)}
-                    className="w-full text-left p-3 rounded-xl border border-slate-100 hover:border-blue-300 hover:bg-slate-50/70 transition cursor-pointer"
+                    className="w-full text-left p-3.5 rounded-xl border border-slate-100 hover:border-blue-300 hover:bg-blue-50/30 transition-all cursor-pointer"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <div className="flex items-center gap-2.5">
-                        <span className="w-6 h-6 rounded-full bg-navy-900 text-white text-xs font-bold flex items-center justify-center">
+                        <span className={`w-7 h-7 rounded-full text-xs font-extrabold flex items-center justify-center shadow-2xs ${rankBadge}`}>
                           {idx + 1}
                         </span>
                         <PlumberAvatar name={tp.full_name} src={tp.profile_picture} size="sm" />
-                        <span className="font-semibold text-slate-900 text-sm">{tp.full_name}</span>
+                        <span className="font-bold text-slate-900 text-sm">{tp.full_name}</span>
                         <span className="text-xs font-mono text-slate-500">{tp.plumber_code}</span>
                         <MembershipBadge level={tp.membership_level} />
                       </div>
                       <div className="text-xs font-semibold text-slate-700 flex items-center gap-4">
-                        <span>{formatRs(tp.sales, currencySymbol)}</span>
-                        <span className="text-blue-700">{formatNumber(tp.points)} pts</span>
+                        <span className="font-bold text-navy-900">{formatRs(tp.sales, currencySymbol)}</span>
+                        <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full font-bold">
+                          +{formatNumber(tp.points)} pts
+                        </span>
                         <span className="text-slate-500">{tp.customers_count} customers</span>
                       </div>
                     </div>
-                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full bg-gradient-to-r from-navy-800 to-blue-500 rounded-full" style={{ width: `${barPct}%` }} />
+                    <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                      <div className="h-full bg-gradient-to-r from-navy-800 via-blue-600 to-cyan-500 rounded-full transition-all duration-500" style={{ width: `${barPct}%` }} />
                     </div>
                   </button>
                 );

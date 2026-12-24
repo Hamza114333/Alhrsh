@@ -2,7 +2,7 @@ import express from 'express';
 import { col, insertDoc, logAudit, nowSqlDate, updateDoc } from '../db.js';
 import { requireAuth, requireRole } from '../middleware.js';
 import { roundMoney } from '../pricingHelper.js';
-import { getMembershipTierInfo, MEMBERSHIP_TIERS, recalculatePlumberLoyalty } from '../loyaltyEngine.js';
+import { getMembershipTierInfo, MEMBERSHIP_TIERS, recalculatePlumberLoyalty, roundPts } from '../loyaltyEngine.js';
 
 const router = express.Router();
 
@@ -18,7 +18,8 @@ router.get('/dashboard', requireAuth, requireRole('Plumber'), async (req, res) =
     }
 
     const plumber = (await recalculatePlumberLoyalty(null, own.id, req.user)) || own;
-    const tierInfo = getMembershipTierInfo(plumber.lifetime_referred_sales);
+    const activeTierSales = plumber.tier_qualification_sales ?? plumber.lifetime_referred_sales;
+    const tierInfo = getMembershipTierInfo(activeTierSales, plumber.lifetime_referred_sales);
 
     const [milestonesRaw, redemptionsRaw, salesRaw, ledger] = await Promise.all([
       col('reward_milestones').find({ is_active: 1 }, { projection: { _id: 0 } }).sort({ required_points: 1 }).toArray(),
@@ -91,9 +92,11 @@ router.get('/dashboard', requireAuth, requireRole('Plumber'), async (req, res) =
         .filter((s) => s.transaction_status === 'Verified' && s.payment_status === 'Paid' && String(s.invoice_date || '').startsWith(nowMonth))
         .reduce((sum, s) => sum + Number(s.eligible_sales_amount || 0), 0)
     );
-    const currentMonthPoints = sales
-      .filter((s) => s.transaction_status === 'Verified' && s.payment_status === 'Paid' && String(s.invoice_date || '').startsWith(nowMonth))
-      .reduce((sum, s) => sum + Number(s.points_earned || 0), 0);
+    const currentMonthPoints = roundPts(
+      sales
+        .filter((s) => s.transaction_status === 'Verified' && s.payment_status === 'Paid' && String(s.invoice_date || '').startsWith(nowMonth))
+        .reduce((sum, s) => sum + Number(s.points_earned || 0), 0)
+    );
 
     return res.status(200).json({
       plumber,
@@ -106,6 +109,7 @@ router.get('/dashboard', requireAuth, requireRole('Plumber'), async (req, res) =
         redeemed_points: plumber.redeemed_points,
         pending_redemption_points: pendingPointsSum,
         lifetime_referred_sales: plumber.lifetime_referred_sales,
+        tier_qualification_sales: activeTierSales,
         carry_forward_sales: plumber.carry_forward_sales,
         referred_customers_count: plumber.referred_customers_count,
         current_month_sales: currentMonthSales,

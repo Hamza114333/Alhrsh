@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
+  BarChart3,
   Camera,
   Check,
   CheckCircle2,
@@ -16,9 +17,22 @@ import {
   Unlock,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { apiFetch } from '../api';
-import { MembershipBadge, PlumberAvatar, TIER_STYLES, formatNumber, formatRs, resizeImageToDataUrl } from '../components/LoyaltyHelpers';
+import {
+  MembershipBadge,
+  PlumberAvatar,
+  PlumberMonthlySalesChart,
+  PlumberPeriodPoint,
+  PointsSlabSimulator,
+  TIER_SLABS,
+  TIER_STYLES,
+  TierRateCardsStrip,
+  formatNumber,
+  formatRs,
+  resizeImageToDataUrl,
+} from '../components/LoyaltyHelpers';
 import {
   MembershipLevel,
   MembershipTierInfo,
@@ -40,6 +54,7 @@ interface TierDefinition {
   label: string;
   minSales: number;
   maxSales: number | null;
+  ratePer100?: number;
   nextLevel: MembershipLevel | null;
   nextThreshold: number | null;
   benefits: string[];
@@ -56,6 +71,7 @@ interface PortalPayload {
     redeemed_points: number;
     pending_redemption_points: number;
     lifetime_referred_sales: number;
+    tier_qualification_sales?: number;
     carry_forward_sales: number;
     referred_customers_count: number;
     current_month_sales: number;
@@ -85,6 +101,36 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [portalChartMetric, setPortalChartMetric] = useState<'sales' | 'points'>('sales');
+
+  const portalMonthlySeries = useMemo<PlumberPeriodPoint[]>(() => {
+    const map = new Map<string, PlumberPeriodPoint>();
+    for (const s of data?.sales || []) {
+      const ym = String(s.invoice_date || '').slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(ym) || s.transaction_status === 'Cancelled' || s.transaction_status === 'Returned') continue;
+      if (!map.has(ym)) {
+        map.set(ym, {
+          month: ym,
+          sales: 0,
+          pending_sales: 0,
+          earned_points: 0,
+          redeemed_points: 0,
+          invoices: 0,
+          verified_invoices: 0,
+        });
+      }
+      const b = map.get(ym)!;
+      b.invoices += 1;
+      if (s.transaction_status === 'Verified' && s.payment_status === 'Paid') {
+        b.sales += Number(s.eligible_sales_amount || 0);
+        b.earned_points = Math.round((b.earned_points + Number(s.points_earned || 0)) * 100) / 100;
+        b.verified_invoices += 1;
+      } else {
+        b.pending_sales += Number(s.eligible_sales_amount || 0);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => (a.month || '').localeCompare(b.month || '')).slice(-12);
+  }, [data?.sales]);
 
   async function loadPortal() {
     setLoading(true);
@@ -197,13 +243,16 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
             <div>
               <div className="flex flex-wrap items-center gap-2 mb-1">
                 <MembershipBadge level={plumber.membership_level} size="md" />
+                <span className="inline-flex items-center gap-1 text-xs font-bold bg-amber-400/20 text-amber-200 border border-amber-300/40 px-2.5 py-0.5 rounded-full">
+                  <Zap className="w-3 h-3" /> {tierInfo.ratePer100 ?? 1} pts / Rs. 100
+                </span>
                 <span className="text-xs font-mono bg-white/15 px-2.5 py-0.5 rounded-full">
                   ID: {plumber.plumber_code}
                 </span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">Welcome Back, {firstName}!</h1>
               <p className="text-sm text-blue-100 mt-1">
-                Your progress is growing. Keep bringing more customers and unlock exciting rewards!
+                Your active category earns <strong>{tierInfo.ratePer100 ?? 1}</strong> {tierInfo.ratePer100 === 1 ? 'point' : 'points'} per Rs. 100 sale!
               </p>
             </div>
           </div>
@@ -273,7 +322,7 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
                       : 'Congratulations! You have unlocked the highest reward milestone!'}
                   </span>
                   <span className="text-white/80">
-                    Carry-forward: {formatRs(stats.carry_forward_sales, currencySymbol)} / {currencySymbol} 100
+                    Active Rate: <strong>{tierInfo.ratePer100 ?? 1} pts / Rs. 100</strong>
                   </span>
                 </div>
               </div>
@@ -306,8 +355,13 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
                   {plumber.membership_level.toUpperCase()}
                 </div>
                 <div className="text-sm text-white/90 mt-2">
-                  Lifetime Sales: <strong>{formatRs(tierInfo.lifetimeSales, currencySymbol)}</strong>
+                  Active Category Sales: <strong>{formatRs(tierInfo.lifetimeSales, currencySymbol)}</strong>
                 </div>
+                {tierInfo.grossLifetimeSales !== undefined && tierInfo.grossLifetimeSales > tierInfo.lifetimeSales && (
+                  <div className="text-[11px] text-white/75 mt-0.5">
+                    Total Lifetime Sales: {formatRs(tierInfo.grossLifetimeSales, currencySymbol)} (adjusted after reward withdrawal)
+                  </div>
+                )}
               </div>
 
               <div className="mt-5 space-y-2">
@@ -340,39 +394,131 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
             </div>
           </div>
 
-          {/* Main Statistics Grid (Section 5) */}
+          {/* Interactive 4-Tier Earning Rate Ladder */}
+          <TierRateCardsStrip activeLevel={plumber.membership_level} />
+
+          {/* Main Statistics Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            <div className="bg-emerald-50 border-2 border-emerald-300 rounded-xl p-4 shadow-xs">
-              <div className="text-xs font-semibold text-emerald-800">Available Points</div>
-              <div className="text-2xl font-extrabold text-emerald-950 mt-1">{formatNumber(stats.available_points)}</div>
-              <div className="text-[11px] text-emerald-700 mt-0.5">Credit: {formatRs(stats.shopping_credit_value, currencySymbol)}</div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-              <div className="text-xs font-medium text-slate-500">Total Earned Points</div>
-              <div className="text-2xl font-bold text-blue-700 mt-1">{formatNumber(stats.total_earned_points)}</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">This month: +{formatNumber(stats.current_month_points)} pts</div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-              <div className="text-xs font-medium text-slate-500">Total Redeemed Points</div>
-              <div className="text-2xl font-bold text-amber-700 mt-1">{formatNumber(stats.redeemed_points)}</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                {stats.pending_redemption_points > 0 ? `${formatNumber(stats.pending_redemption_points)} pending` : 'Approved claims'}
+            <button
+              type="button"
+              onClick={() => onNavigateSection('rewards')}
+              className="text-left bg-gradient-to-br from-emerald-50 to-teal-50 border-2 border-emerald-300 rounded-2xl p-4 shadow-xs hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer flex items-start justify-between gap-2"
+            >
+              <div>
+                <div className="text-xs font-bold text-emerald-800">Available Points</div>
+                <div className="text-2xl font-extrabold text-emerald-950 mt-1">{formatNumber(stats.available_points)}</div>
+                <div className="text-[11px] text-emerald-700 mt-0.5">Credit: {formatRs(stats.shopping_credit_value, currencySymbol)}</div>
               </div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-              <div className="text-xs font-medium text-slate-500 flex items-center gap-1">
-                <TrendingUp className="w-3.5 h-3.5 text-navy-800" /> Total Referred Sales
+              <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <Coins className="w-4 h-4" />
               </div>
-              <div className="text-2xl font-bold text-navy-900 mt-1">{formatRs(stats.lifetime_referred_sales, currencySymbol)}</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">This month: {formatRs(stats.current_month_sales, currencySymbol)}</div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-              <div className="text-xs font-medium text-slate-500 flex items-center gap-1">
-                <Users className="w-3.5 h-3.5 text-indigo-600" /> Customers Referred
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateSection('referrals')}
+              className="text-left bg-white border border-slate-200 hover:border-blue-300 rounded-2xl p-4 shadow-xs hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer flex items-start justify-between gap-2"
+            >
+              <div>
+                <div className="text-xs font-semibold text-slate-500">Total Earned Points</div>
+                <div className="text-2xl font-extrabold text-blue-700 mt-1">{formatNumber(stats.total_earned_points)}</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">This month: +{formatNumber(stats.current_month_points)} pts</div>
               </div>
-              <div className="text-2xl font-bold text-slate-900 mt-1">{formatNumber(stats.referred_customers_count)}</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">Verified referrals</div>
+              <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                <Sparkles className="w-4 h-4" />
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateSection('rewards')}
+              className="text-left bg-white border border-slate-200 hover:border-amber-300 rounded-2xl p-4 shadow-xs hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer flex items-start justify-between gap-2"
+            >
+              <div>
+                <div className="text-xs font-semibold text-slate-500">Redeemed Points</div>
+                <div className="text-2xl font-extrabold text-amber-700 mt-1">{formatNumber(stats.redeemed_points)}</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  {stats.pending_redemption_points > 0 ? `${formatNumber(stats.pending_redemption_points)} pending` : 'Approved claims'}
+                </div>
+              </div>
+              <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                <Gift className="w-4 h-4" />
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateSection('referrals')}
+              className="text-left bg-white border border-slate-200 hover:border-navy-400 rounded-2xl p-4 shadow-xs hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer flex items-start justify-between gap-2"
+            >
+              <div>
+                <div className="text-xs font-semibold text-slate-500">Lifetime Sales</div>
+                <div className="text-2xl font-extrabold text-navy-900 mt-1">{formatRs(stats.lifetime_referred_sales, currencySymbol)}</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">This month: {formatRs(stats.current_month_sales, currencySymbol)}</div>
+              </div>
+              <div className="w-9 h-9 rounded-xl bg-navy-800 text-white flex items-center justify-center shrink-0">
+                <TrendingUp className="w-4 h-4" />
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateSection('referrals')}
+              className="text-left bg-white border border-slate-200 hover:border-indigo-300 rounded-2xl p-4 shadow-xs hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer flex items-start justify-between gap-2"
+            >
+              <div>
+                <div className="text-xs font-semibold text-slate-500">Customers Referred</div>
+                <div className="text-2xl font-extrabold text-slate-900 mt-1">{formatNumber(stats.referred_customers_count)}</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">Verified referrals</div>
+              </div>
+              <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4" />
+              </div>
+            </button>
+          </div>
+
+          {/* Interactive Monthly Performance Chart + Live Points Calculator */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center">
+                    <BarChart3 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-slate-900 text-sm">My Monthly Performance</h3>
+                    <p className="text-[11px] text-slate-400">Your referred sales &amp; points trend</p>
+                  </div>
+                </div>
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setPortalChartMetric('sales')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                      portalChartMetric === 'sales' ? 'bg-white text-navy-900 shadow-2xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Sales
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPortalChartMetric('points')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                      portalChartMetric === 'points' ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Points
+                  </button>
+                </div>
+              </div>
+              <PlumberMonthlySalesChart
+                data={portalMonthlySeries}
+                metric={portalChartMetric}
+                currencySymbol={currencySymbol}
+              />
             </div>
+
+            <PointsSlabSimulator
+              startingTierSales={stats.tier_qualification_sales ?? tierInfo.lifetimeSales}
+              currencySymbol={currencySymbol}
+              title="Estimate Points for Your Next Sale"
+            />
           </div>
 
           {/* Quick Preview: Reward Milestones + Recent Referrals */}
@@ -738,11 +884,11 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
               <div>
                 <h2 className="font-bold text-slate-900 text-base">My Referred Sales &amp; Invoices</h2>
                 <p className="text-xs text-slate-500">
-                  Points credit automatically once an invoice is Verified and Paid in full (Rs. 100 = 1 Point).
+                  Points credit automatically once an invoice is Verified and Paid in full using slab rates ({TIER_SLABS.map((s) => `${s.level}: ${s.ratePer100}`).join(' • ')} pts per Rs. 100).
                 </p>
               </div>
               <div className="text-xs font-semibold text-navy-900 bg-blue-50 border border-blue-200 px-3 py-1.5 rounded-lg">
-                Carry-Forward Eligible Sales: {formatRs(stats.carry_forward_sales, currencySymbol)}
+                Current Rate: {tierInfo.ratePer100 ?? 1} pts / Rs. 100
               </div>
             </div>
 
