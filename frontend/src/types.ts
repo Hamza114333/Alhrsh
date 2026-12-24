@@ -253,15 +253,36 @@ export interface Invoice {
 
 export type MembershipLevel = 'Bronze' | 'Silver' | 'Gold' | 'Platinum';
 export type PlumberAccountStatus = 'Active' | 'Inactive' | 'Suspended';
+export type PartnerType = 'Plumber' | 'Electrician';
 
 export interface PlumberLookup {
   id: number;
   plumber_code: string;
   referral_code: string;
   full_name: string;
+  partner_type?: PartnerType;
   mobile_number: string;
   membership_level: MembershipLevel;
   account_status: PlumberAccountStatus;
+}
+
+export interface RecruitSummary {
+  id: number;
+  plumber_code: string;
+  referral_code: string;
+  full_name: string;
+  partner_type: PartnerType;
+  mobile_number?: string;
+  registration_date: string;
+  account_status: PlumberAccountStatus;
+  membership_level: MembershipLevel;
+  lifetime_referred_sales: number;
+  threshold_sales: number;
+  remaining_to_threshold: number;
+  progress_pct: number;
+  bonus_points: number;
+  bonus_credited: boolean;
+  bonus_credited_at: string | null;
 }
 
 export interface PlumberSummary {
@@ -270,6 +291,7 @@ export interface PlumberSummary {
   username?: string;
   plumber_code: string;
   referral_code: string;
+  partner_type?: PartnerType;
   full_name: string;
   mobile_number: string;
   address: string;
@@ -283,8 +305,18 @@ export interface PlumberSummary {
   redeemed_points: number;
   available_points: number;
   tier_qualification_sales?: number;
+  recruit_bonus_points_earned?: number;
   referred_customers_count: number;
   pending_redemptions?: number;
+  referred_by_plumber_id?: number | null;
+  referred_by_name?: string | null;
+  referred_by_code?: string | null;
+  referral_bonus_points?: number;
+  referral_bonus_threshold?: number;
+  referral_bonus_credited?: number;
+  referral_bonus_credited_at?: string | null;
+  recruits_count?: number;
+  recruits_unlocked_count?: number;
   notes?: string;
 }
 
@@ -364,7 +396,7 @@ export interface RewardRedemption {
 export interface PointsLedgerEntry {
   id: number;
   plumber_id: number;
-  entry_type: 'EARN' | 'REVERSAL' | 'REDEEM' | 'ADJUSTMENT';
+  entry_type: 'EARN' | 'REVERSAL' | 'REDEEM' | 'ADJUSTMENT' | 'RECRUIT_BONUS';
   points: number;
   eligible_amount: number;
   description: string;

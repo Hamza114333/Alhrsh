@@ -15,6 +15,7 @@ import {
   Sparkles,
   TrendingUp,
   Unlock,
+  UserPlus,
   Users,
   X,
   Zap,
@@ -38,6 +39,7 @@ import {
   MembershipTierInfo,
   PlumberSummary,
   PointsLedgerEntry,
+  RecruitSummary,
   ReferredSale,
   RewardMilestone,
   RewardRedemption,
@@ -62,6 +64,14 @@ interface TierDefinition {
 
 interface PortalPayload {
   plumber: PlumberSummary;
+  referredBy?: {
+    id: number;
+    plumber_code: string;
+    referral_code: string;
+    full_name: string;
+    partner_type?: 'Plumber' | 'Electrician';
+  } | null;
+  recruits?: RecruitSummary[];
   tierInfo: MembershipTierInfo;
   allTiers: TierDefinition[];
   stats: {
@@ -76,6 +86,9 @@ interface PortalPayload {
     referred_customers_count: number;
     current_month_sales: number;
     current_month_points: number;
+    recruit_bonus_points_earned?: number;
+    recruits_count?: number;
+    recruits_unlocked_count?: number;
   };
   progress: {
     next_reward_points: number;
@@ -592,7 +605,11 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
                     <div className="text-right">
                       <div className="font-semibold text-slate-900">{formatRs(s.eligible_sales_amount, currencySymbol)}</div>
                       <div className="text-xs font-bold text-blue-700">
-                        {s.points_earned > 0 ? `+${formatNumber(s.points_earned)} pts` : '0 pts'}
+                        {s.points_earned > 0
+                          ? `+${formatNumber(s.points_earned)} pts`
+                          : s.payment_status !== 'Paid'
+                            ? '0 pts (Unpaid)'
+                            : '0 pts'}
                       </div>
                     </div>
                   </div>
@@ -879,12 +896,76 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
       {/* ==================== SECTION: MY REFERRALS & LEDGER ==================== */}
       {activeSection === 'referrals' && (
         <div className="space-y-6">
+          <div className="bg-gradient-to-r from-indigo-50 via-blue-50 to-emerald-50 border border-indigo-200 rounded-2xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-bold text-slate-900 text-base flex items-center gap-2">
+                  <UserPlus className="w-5 h-5 text-indigo-600" />
+                  Refer New Plumber / Electrician — Earn 500 Bonus Points!
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Share your ID <strong className="font-mono text-navy-900">{plumber.plumber_code}</strong> when a new Plumber or Electrician registers at the shop. Once their verified &amp; fully paid shop sales reach <strong>Rs. 30,000</strong>, you automatically earn <strong>+500 Points</strong>!
+                </p>
+              </div>
+              <div className="bg-white border border-indigo-200 rounded-xl px-4 py-2 text-right shadow-2xs">
+                <div className="text-[11px] font-semibold text-indigo-700">Recruit Bonus Earned</div>
+                <div className="text-lg font-extrabold text-indigo-950">
+                  +{formatNumber(stats.recruit_bonus_points_earned || 0)} pts
+                </div>
+              </div>
+            </div>
+
+            {(data.recruits || []).length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+                {(data.recruits || []).map((rec) => (
+                  <div key={rec.id} className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-2 shadow-2xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-slate-900 text-sm">{rec.full_name}</div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {rec.plumber_code} • {rec.partner_type}
+                        </div>
+                      </div>
+                      {rec.bonus_credited ? (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                          +{rec.bonus_points} Pts Credited
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                          {rec.progress_pct}% to 30k
+                        </span>
+                      )}
+                    </div>
+                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${rec.bonus_credited ? 'bg-emerald-500' : 'bg-indigo-500'}`}
+                        style={{ width: `${rec.progress_pct}%` }}
+                      />
+                    </div>
+                    <div className="flex justify-between text-[11px] text-slate-600">
+                      <span>Sales: {formatRs(rec.lifetime_referred_sales, currencySymbol)}</span>
+                      <span>
+                        {rec.bonus_credited
+                          ? `Credited ${rec.bonus_credited_at || ''}`
+                          : `${formatRs(rec.remaining_to_threshold, currencySymbol)} left`}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="bg-white/80 rounded-xl border border-indigo-100 px-4 py-3 text-xs text-slate-600">
+                No invited plumbers or electricians registered under your ID yet. Ask new partners to enter <strong>{plumber.plumber_code}</strong> when registering!
+              </div>
+            )}
+          </div>
+
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
             <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-bold text-slate-900 text-base">My Referred Sales &amp; Invoices</h2>
                 <p className="text-xs text-slate-500">
-                  Points credit automatically once an invoice is Verified and Paid in full using slab rates ({TIER_SLABS.map((s) => `${s.level}: ${s.ratePer100}`).join(' • ')} pts per Rs. 100).
+                  Points credit only when full customer payment is received (Paid) &amp; verified, using slab rates ({TIER_SLABS.map((s) => `${s.level}: ${s.ratePer100}`).join(' • ')} pts per Rs. 100).
                 </p>
               </div>
               <div className="text-xs font-semibold text-navy-900 bg-blue-50 border border-blue-200 px-3 py-1.5 rounded-lg">
@@ -941,7 +1022,10 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right font-bold text-blue-700">
-                        {s.points_earned > 0 ? `+${formatNumber(s.points_earned)}` : '0'}
+                        <div>{s.points_earned > 0 ? `+${formatNumber(s.points_earned)}` : '0'}</div>
+                        {s.payment_status !== 'Paid' && (s.transaction_status === 'Verified' || s.transaction_status === 'Pending') && (
+                          <div className="text-[10px] font-medium text-amber-700">Waiting full customer payment</div>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -980,9 +1064,11 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
                           className={`inline-block px-2 py-0.5 rounded text-xs font-semibold ${
                             l.entry_type === 'EARN'
                               ? 'bg-emerald-50 text-emerald-700'
-                              : l.entry_type === 'REDEEM'
-                                ? 'bg-blue-50 text-blue-700'
-                                : 'bg-red-50 text-red-700'
+                              : l.entry_type === 'RECRUIT_BONUS'
+                                ? 'bg-indigo-50 text-indigo-700'
+                                : l.entry_type === 'REDEEM'
+                                  ? 'bg-blue-50 text-blue-700'
+                                  : 'bg-red-50 text-red-700'
                           }`}
                         >
                           {l.entry_type}

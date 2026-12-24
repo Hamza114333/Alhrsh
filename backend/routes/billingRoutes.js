@@ -502,7 +502,18 @@ router.put('/quotations/:id', requireAuth, requirePermission('manage_quotations'
 // Convert quotation into an invoice
 router.post('/quotations/:id/convert-to-invoice', requireAuth, requirePermission('create_invoices'), async (req, res) => {
   const id = Number(req.params.id);
-  const { paid_amount, payment_method, invoice_date, due_date, notes } = req.body || {};
+  const {
+    paid_amount,
+    payment_method,
+    invoice_date,
+    due_date,
+    notes,
+    plumber_id,
+    referral_code,
+    is_genuine_referral,
+    eligible_sales_amount,
+    verify_referral_now,
+  } = req.body || {};
   try {
     const quotation = await col('quotations').findOne({ id }, { projection: { _id: 0 } });
     if (!quotation) return res.status(404).json({ error: 'Quotation not found' });
@@ -513,12 +524,41 @@ router.post('/quotations/:id/convert-to-invoice', requireAuth, requirePermission
       .toArray();
     if (qItems.length === 0) return res.status(400).json({ error: 'Quotation has no billable items' });
 
+    let attributedPlumber = null;
+    if (plumber_id || (referral_code && String(referral_code).trim())) {
+      if (plumber_id) {
+        attributedPlumber = await col('plumbers').findOne({ id: Number(plumber_id) }, { projection: { _id: 0 } });
+      } else {
+        const cleanRef = String(referral_code).trim().toUpperCase();
+        attributedPlumber = await col('plumbers').findOne(
+          { $or: [{ plumber_code: cleanRef }, { referral_code: cleanRef }] },
+          { projection: { _id: 0 } }
+        );
+      }
+      if (!attributedPlumber) return res.status(404).json({ error: 'Entered Plumber ID / Referral Code was not found' });
+      if (attributedPlumber.account_status !== 'Active') {
+        return res.status(400).json({ error: `Plumber ${attributedPlumber.plumber_code} is ${attributedPlumber.account_status} and cannot be assigned` });
+      }
+      if (!is_genuine_referral) {
+        return res.status(400).json({ error: 'Please confirm this customer is a genuine partner referral' });
+      }
+    }
+
     const paid = roundMoney(paid_amount || 0);
     const payStatus = paid >= quotation.grand_total - 0.01 ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid';
+    const eligibleAmt = attributedPlumber
+      ? roundMoney(
+          eligible_sales_amount !== undefined && eligible_sales_amount !== null && eligible_sales_amount !== ''
+            ? Math.min(quotation.grand_total, Math.max(0, Number(eligible_sales_amount)))
+            : quotation.grand_total
+        )
+      : null;
+    const canVerifyReferralNow = Boolean(verify_referral_now && hasPermission(req.user, 'manage_loyalty'));
 
     const { settings, number: seqNum } = await incrementSettingCounter('next_invoice_number');
     const invNum = `${settings.invoice_prefix || 'INV'}-${seqNum}`;
     const invDate = invoice_date || todayDate();
+    const now = nowSqlDate();
 
     const { id: invId } = await insertDoc('invoices', {
       invoice_number: invNum,
@@ -537,12 +577,12 @@ router.post('/quotations/:id/convert-to-invoice', requireAuth, requirePermission
       due_date: due_date || '',
       walkin_name: quotation.walkin_name || '',
       walkin_phone: quotation.walkin_phone || '',
-      plumber_id: null,
-      referral_code: null,
-      eligible_sales_amount: null,
-      referral_verified: 0,
+      plumber_id: attributedPlumber ? attributedPlumber.id : null,
+      referral_code: attributedPlumber ? attributedPlumber.referral_code : null,
+      eligible_sales_amount: eligibleAmt,
+      referral_verified: canVerifyReferralNow ? 1 : 0,
       created_by: req.user.id,
-      created_at: nowSqlDate(),
+      created_at: now,
     });
 
     await insertManyDocs(
@@ -574,11 +614,40 @@ router.post('/quotations/:id/convert-to-invoice', requireAuth, requirePermission
         method: payment_method || 'Cash',
         notes: `Initial payment on ${invNum} (from ${quotation.quotation_number})`,
         created_by: req.user.id,
-        created_at: nowSqlDate(),
+        created_at: now,
       });
     }
 
-    await updateDoc('quotations', { id }, { status: 'Converted', updated_at: nowSqlDate() });
+    if (attributedPlumber) {
+      const custRow = await col('customers').findOne({ id: quotation.customer_id }, { projection: { _id: 0, name: 1, company_name: 1, phone: 1 } });
+      await insertDoc('referred_sales', {
+        invoice_id: invId,
+        invoice_number: invNum,
+        invoice_date: invDate,
+        customer_id: quotation.customer_id,
+        customer_name: quotation.walkin_name || custRow?.company_name || custRow?.name || 'Customer',
+        customer_mobile: quotation.walkin_phone || custRow?.phone || '',
+        is_genuine_referral: 1,
+        plumber_id: attributedPlumber.id,
+        plumber_code_snapshot: attributedPlumber.plumber_code,
+        referral_code_snapshot: attributedPlumber.referral_code,
+        total_invoice_amount: quotation.grand_total,
+        eligible_sales_amount: eligibleAmt ?? quotation.grand_total,
+        returned_amount: 0,
+        return_notes: '',
+        returned_at: null,
+        payment_status: payStatus,
+        transaction_status: canVerifyReferralNow ? 'Verified' : 'Pending',
+        notes: notes !== undefined ? notes : quotation.notes,
+        verified_by: canVerifyReferralNow ? req.user.id : null,
+        verified_at: canVerifyReferralNow ? now : null,
+        created_by: req.user.id,
+        created_at: now,
+      });
+      await recalculatePlumberLoyalty(null, attributedPlumber.id, req.user);
+    }
+
+    await updateDoc('quotations', { id }, { status: 'Converted', updated_at: now });
     await logAudit(req.user, 'CONVERT_QUOTATION_TO_INVOICE', 'invoice', invId, `Converted ${quotation.quotation_number} to Invoice ${invNum}`);
     return res.status(201).json({ id: invId, invoice_number: invNum });
   } catch (err) {

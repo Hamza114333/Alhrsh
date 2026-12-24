@@ -69,6 +69,9 @@ export const REWARD_MILESTONES_DEFAULTS = [
   { title: 'Platinum Elite Credit', required_points: 25000, shopping_credit: 25000, description: 'Redeem 25,000 points for Rs. 25,000 store shopping credit', sort_order: 6 },
 ];
 
+export const RECRUIT_BONUS_POINTS = 500;
+export const RECRUIT_MIN_SALES = 30000;
+
 export function roundPts(n) {
   return Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
 }
@@ -153,14 +156,19 @@ export function getMembershipTierInfo(activeTierSales, lifetimeVerifiedSales = n
  *   so if a plumber drops to a lower tier, their badge & subsequent sales calculate at that lower category's rate.
  * - Cancelled, Returned, or Unpaid sales earn 0 points and trigger automatic reversals in points_ledger.
  */
-export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
+export async function recalculatePlumberLoyalty(_db, plumberId, actor = null, visited = new Set()) {
   const pId = Number(plumberId);
+  if (!pId || visited.has(pId)) return null;
+  visited.add(pId);
+
   const plumber = await col('plumbers').findOne({ id: pId });
   if (!plumber) return null;
 
-  const [sales, approvedRedemptions] = await Promise.all([
+  const [sales, approvedRedemptions, recruits, existingRecruitLedger] = await Promise.all([
     findAll('referred_sales', { plumber_id: pId }, { invoice_date: 1, id: 1 }),
     findAll('reward_redemptions', { plumber_id: pId, status: 'Approved' }, { reviewed_at: 1, requested_at: 1, id: 1 }),
+    findAll('plumbers', { referred_by_plumber_id: pId }, { id: 1 }),
+    findAll('points_ledger', { plumber_id: pId, referred_recruit_id: { $ne: null } }, { id: 1 }),
   ]);
 
   const distinctCustomers = new Set();
@@ -184,6 +192,7 @@ export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
         await insertDoc('points_ledger', {
           plumber_id: pId,
           referred_sale_id: sale.id,
+          referred_recruit_id: null,
           redemption_id: null,
           entry_type: 'REVERSAL',
           points: revPts,
@@ -194,6 +203,83 @@ export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
       }
       if (Number(sale.points_earned || 0) !== 0 || Number(sale.points_credited || 0) !== 0) {
         await updateDoc('referred_sales', { id: sale.id }, { points_earned: 0, points_credited: 0 });
+      }
+    }
+  }
+
+  // Evaluate referred plumbers / electricians for the 500-pt recruit bonus once they reach Rs. 30,000 verified paid sales
+  let recruitBonusEarnedPoints = 0;
+  for (const rec of recruits) {
+    if (!rec || Number(rec.id) === pId) continue;
+    const recSales = await findAll(
+      'referred_sales',
+      { plumber_id: rec.id, transaction_status: 'Verified', payment_status: 'Paid' },
+      { invoice_date: 1, id: 1 }
+    );
+    let recRunning = 0;
+    let recThresholdDate = null;
+    for (const rs of recSales) {
+      recRunning = roundMoney(recRunning + Math.max(0, roundMoney(rs.eligible_sales_amount || 0)));
+      if (!recThresholdDate && recRunning >= RECRUIT_MIN_SALES) {
+        recThresholdDate = String(rs.invoice_date || rs.created_at || '').slice(0, 10);
+      }
+    }
+
+    const netLedgerForRecruit = roundPts(
+      existingRecruitLedger
+        .filter((e) => Number(e.referred_recruit_id) === Number(rec.id))
+        .reduce((sum, e) => sum + Number(e.points || 0), 0)
+    );
+
+    if (recRunning >= RECRUIT_MIN_SALES) {
+      const unlockDate = recThresholdDate || String(rec.registration_date || '').slice(0, 10);
+      events.push({
+        kind: 'recruit_bonus',
+        date: unlockDate,
+        order: 1.5,
+        seq: Number(rec.id || 0),
+        recruit: rec,
+        recRunning,
+      });
+      if (netLedgerForRecruit < RECRUIT_BONUS_POINTS) {
+        const creditDelta = roundPts(RECRUIT_BONUS_POINTS - netLedgerForRecruit);
+        await insertDoc('points_ledger', {
+          plumber_id: pId,
+          referred_sale_id: null,
+          referred_recruit_id: rec.id,
+          redemption_id: null,
+          entry_type: 'RECRUIT_BONUS',
+          points: creditDelta,
+          eligible_amount: recRunning,
+          description: `Earned ${creditDelta} bonus pts — referred ${rec.partner_type || 'Plumber'} ${rec.full_name} (${rec.plumber_code}) reached Rs. ${RECRUIT_MIN_SALES.toLocaleString()} verified paid sales`,
+          created_by: actor?.id ?? null,
+        });
+      }
+      if (!rec.referral_bonus_credited || rec.referral_bonus_credited_at !== unlockDate) {
+        await updateDoc('plumbers', { id: rec.id }, {
+          referral_bonus_credited: 1,
+          referral_bonus_credited_at: unlockDate,
+        });
+      }
+    } else {
+      if (netLedgerForRecruit > 0) {
+        await insertDoc('points_ledger', {
+          plumber_id: pId,
+          referred_sale_id: null,
+          referred_recruit_id: rec.id,
+          redemption_id: null,
+          entry_type: 'REVERSAL',
+          points: -netLedgerForRecruit,
+          eligible_amount: recRunning,
+          description: `Reversed ${netLedgerForRecruit} bonus pts — referred ${rec.partner_type || 'Plumber'} ${rec.full_name} (${rec.plumber_code}) verified paid sales fell below Rs. ${RECRUIT_MIN_SALES.toLocaleString()}`,
+          created_by: actor?.id ?? null,
+        });
+      }
+      if (rec.referral_bonus_credited) {
+        await updateDoc('plumbers', { id: rec.id }, {
+          referral_bonus_credited: 0,
+          referral_bonus_credited_at: null,
+        });
       }
     }
   }
@@ -211,6 +297,7 @@ export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
   events.sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order || a.seq - b.seq);
 
   let runningVerifiedSales = 0;
+  let ownThresholdDate = null;
   let activeTierSales = 0;
   let totalEarnedPoints = 0;
   let redeemedPoints = 0;
@@ -226,6 +313,9 @@ export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
       const salePoints = Math.max(0, roundPts(nextPts - prevPts));
 
       runningVerifiedSales = roundMoney(runningVerifiedSales + eligible);
+      if (!ownThresholdDate && runningVerifiedSales >= RECRUIT_MIN_SALES) {
+        ownThresholdDate = ev.date;
+      }
       totalEarnedPoints = roundPts(totalEarnedPoints + salePoints);
       availablePoints = roundPts(availablePoints + salePoints);
 
@@ -237,6 +327,7 @@ export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
           await insertDoc('points_ledger', {
             plumber_id: pId,
             referred_sale_id: sale.id,
+            referred_recruit_id: null,
             redemption_id: null,
             entry_type: 'EARN',
             points: salePoints,
@@ -252,6 +343,7 @@ export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
           await insertDoc('points_ledger', {
             plumber_id: pId,
             referred_sale_id: sale.id,
+            referred_recruit_id: null,
             redemption_id: null,
             entry_type: diff > 0 ? 'EARN' : 'REVERSAL',
             points: diff,
@@ -262,15 +354,21 @@ export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
         }
         await updateDoc('referred_sales', { id: sale.id }, { points_earned: salePoints, points_credited: 1 });
       }
+    } else if (ev.kind === 'recruit_bonus') {
+      recruitBonusEarnedPoints = roundPts(recruitBonusEarnedPoints + RECRUIT_BONUS_POINTS);
+      totalEarnedPoints = roundPts(totalEarnedPoints + RECRUIT_BONUS_POINTS);
+      availablePoints = roundPts(availablePoints + RECRUIT_BONUS_POINTS);
     } else {
+      const cumulativeSalesPoints = pointsForCumulativeSales(activeTierSales);
       const wPts = Math.max(0, roundPts(Number(ev.redemption.required_points || 0)));
       redeemedPoints = roundPts(redeemedPoints + wPts);
       availablePoints = roundPts(Math.max(0, availablePoints - wPts));
-      activeTierSales = salesForCumulativePoints(availablePoints);
+      activeTierSales = salesForCumulativePoints(Math.min(cumulativeSalesPoints, availablePoints));
     }
   }
 
   const tierInfo = getMembershipTierInfo(activeTierSales, runningVerifiedSales);
+  const ownsBonusQualified = Boolean(plumber.referred_by_plumber_id && runningVerifiedSales >= RECRUIT_MIN_SALES);
 
   await updateDoc('plumbers', { id: pId }, {
     membership_level: tierInfo.level,
@@ -280,8 +378,15 @@ export async function recalculatePlumberLoyalty(_db, plumberId, actor = null) {
     total_earned_points: totalEarnedPoints,
     redeemed_points: redeemedPoints,
     available_points: availablePoints,
+    recruit_bonus_points_earned: recruitBonusEarnedPoints,
     referred_customers_count: distinctCustomers.size,
+    referral_bonus_credited: ownsBonusQualified ? 1 : 0,
+    referral_bonus_credited_at: ownsBonusQualified ? ownThresholdDate : null,
   });
+
+  if (plumber.referred_by_plumber_id && !visited.has(Number(plumber.referred_by_plumber_id))) {
+    await recalculatePlumberLoyalty(null, Number(plumber.referred_by_plumber_id), actor, visited);
+  }
 
   return await col('plumbers').findOne({ id: pId }, { projection: { _id: 0 } });
 }

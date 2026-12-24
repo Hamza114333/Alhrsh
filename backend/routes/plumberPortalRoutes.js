@@ -2,7 +2,7 @@ import express from 'express';
 import { col, insertDoc, logAudit, nowSqlDate, updateDoc } from '../db.js';
 import { requireAuth, requireRole } from '../middleware.js';
 import { roundMoney } from '../pricingHelper.js';
-import { getMembershipTierInfo, MEMBERSHIP_TIERS, recalculatePlumberLoyalty, roundPts } from '../loyaltyEngine.js';
+import { getMembershipTierInfo, MEMBERSHIP_TIERS, recalculatePlumberLoyalty, RECRUIT_BONUS_POINTS, RECRUIT_MIN_SALES, roundPts } from '../loyaltyEngine.js';
 
 const router = express.Router();
 
@@ -21,12 +21,38 @@ router.get('/dashboard', requireAuth, requireRole('Plumber'), async (req, res) =
     const activeTierSales = plumber.tier_qualification_sales ?? plumber.lifetime_referred_sales;
     const tierInfo = getMembershipTierInfo(activeTierSales, plumber.lifetime_referred_sales);
 
-    const [milestonesRaw, redemptionsRaw, salesRaw, ledger] = await Promise.all([
+    const [milestonesRaw, redemptionsRaw, salesRaw, ledger, referrerRow, recruitRows] = await Promise.all([
       col('reward_milestones').find({ is_active: 1 }, { projection: { _id: 0 } }).sort({ required_points: 1 }).toArray(),
       col('reward_redemptions').find({ plumber_id: plumber.id }, { projection: { _id: 0 } }).sort({ requested_at: -1, id: -1 }).toArray(),
       col('referred_sales').find({ plumber_id: plumber.id }, { projection: { _id: 0 } }).sort({ invoice_date: -1, id: -1 }).toArray(),
       col('points_ledger').find({ plumber_id: plumber.id }, { projection: { _id: 0, id: 1, entry_type: 1, points: 1, eligible_amount: 1, description: 1, created_at: 1 } }).sort({ created_at: -1, id: -1 }).limit(50).toArray(),
+      plumber.referred_by_plumber_id
+        ? col('plumbers').findOne({ id: plumber.referred_by_plumber_id }, { projection: { _id: 0, id: 1, plumber_code: 1, referral_code: 1, full_name: 1, partner_type: 1 } })
+        : null,
+      col('plumbers').find({ referred_by_plumber_id: plumber.id }, { projection: { _id: 0 } }).sort({ registration_date: -1, id: -1 }).toArray(),
     ]);
+
+    const recruits = recruitRows.map((rec) => {
+      const recSales = roundMoney(Number(rec.lifetime_referred_sales || 0));
+      const threshold = Number(rec.referral_bonus_threshold || RECRUIT_MIN_SALES);
+      return {
+        id: rec.id,
+        plumber_code: rec.plumber_code,
+        referral_code: rec.referral_code,
+        full_name: rec.full_name,
+        partner_type: rec.partner_type || 'Plumber',
+        registration_date: rec.registration_date,
+        account_status: rec.account_status,
+        membership_level: rec.membership_level,
+        lifetime_referred_sales: recSales,
+        threshold_sales: threshold,
+        remaining_to_threshold: Math.max(0, roundMoney(threshold - recSales)),
+        progress_pct: threshold > 0 ? Math.min(100, Math.round((recSales / threshold) * 1000) / 10) : 100,
+        bonus_points: Number(rec.referral_bonus_points || RECRUIT_BONUS_POINTS),
+        bonus_credited: Boolean(rec.referral_bonus_credited),
+        bonus_credited_at: rec.referral_bonus_credited_at || null,
+      };
+    });
 
     const milestoneMap = new Map(milestonesRaw.map((m) => [m.id, m.title]));
     const redemptions = redemptionsRaw.map((r) => ({
@@ -99,7 +125,9 @@ router.get('/dashboard', requireAuth, requireRole('Plumber'), async (req, res) =
     );
 
     return res.status(200).json({
-      plumber,
+      plumber: { ...plumber, partner_type: plumber.partner_type || 'Plumber' },
+      referredBy: referrerRow ? { ...referrerRow, partner_type: referrerRow.partner_type || 'Plumber' } : null,
+      recruits,
       tierInfo,
       allTiers: MEMBERSHIP_TIERS,
       stats: {
@@ -114,6 +142,9 @@ router.get('/dashboard', requireAuth, requireRole('Plumber'), async (req, res) =
         referred_customers_count: plumber.referred_customers_count,
         current_month_sales: currentMonthSales,
         current_month_points: currentMonthPoints,
+        recruit_bonus_points_earned: Number(plumber.recruit_bonus_points_earned || 0),
+        recruits_count: recruits.length,
+        recruits_unlocked_count: recruits.filter((r) => r.bonus_credited).length,
       },
       progress: {
         next_reward_points: nextLocked ? nextLocked.required_points : nextTargetPoints,

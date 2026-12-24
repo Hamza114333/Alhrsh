@@ -3,9 +3,76 @@ import { col, insertDoc, logAudit, nowSqlDate, todayDate, updateDoc } from '../d
 import { hashPassword } from '../auth.js';
 import { requireAuth, requirePermission, requireRole } from '../middleware.js';
 import { roundMoney } from '../pricingHelper.js';
-import { getMembershipTierInfo, MEMBERSHIP_TIERS, recalculatePlumberLoyalty, roundPts } from '../loyaltyEngine.js';
+import { getMembershipTierInfo, MEMBERSHIP_TIERS, recalculatePlumberLoyalty, RECRUIT_BONUS_POINTS, RECRUIT_MIN_SALES, roundPts } from '../loyaltyEngine.js';
 
 const router = express.Router();
+
+const PARTNER_TYPES = ['Plumber', 'Electrician'];
+
+async function resolveReferrerPartner({ referred_by_plumber_id, referred_by_code, excludePlumberId = null }) {
+  const cleanId = referred_by_plumber_id !== undefined && referred_by_plumber_id !== null && referred_by_plumber_id !== '' ? Number(referred_by_plumber_id) : null;
+  const cleanCode = (referred_by_code || '').trim().toUpperCase();
+  if (!cleanId && !cleanCode) return null;
+
+  let ref = null;
+  if (cleanId) {
+    ref = await col('plumbers').findOne({ id: cleanId }, { projection: { _id: 0 } });
+  } else if (cleanCode) {
+    ref = await col('plumbers').findOne(
+      { $or: [{ plumber_code: cleanCode }, { referral_code: cleanCode }] },
+      { projection: { _id: 0 } }
+    );
+  }
+  if (!ref) {
+    const err = new Error('Referring Plumber / Electrician ID or code not found');
+    err.status = 404;
+    throw err;
+  }
+  if (excludePlumberId && Number(ref.id) === Number(excludePlumberId)) {
+    const err = new Error('A plumber / electrician cannot refer themselves');
+    err.status = 400;
+    throw err;
+  }
+  if (excludePlumberId) {
+    // Walk up the referrer chain to forbid circular referrals
+    let cur = ref;
+    const seen = new Set([Number(excludePlumberId)]);
+    while (cur && cur.referred_by_plumber_id) {
+      if (seen.has(Number(cur.referred_by_plumber_id))) {
+        const err = new Error('Circular referral chain is not allowed');
+        err.status = 400;
+        throw err;
+      }
+      seen.add(Number(cur.id));
+      cur = await col('plumbers').findOne({ id: Number(cur.referred_by_plumber_id) }, { projection: { _id: 0, id: 1, referred_by_plumber_id: 1 } });
+    }
+  }
+  return ref;
+}
+
+function formatRecruitRow(rec) {
+  const sales = roundMoney(Number(rec.lifetime_referred_sales || 0));
+  const threshold = Number(rec.referral_bonus_threshold || RECRUIT_MIN_SALES);
+  const progressPct = threshold > 0 ? Math.min(100, Math.round((sales / threshold) * 1000) / 10) : 100;
+  return {
+    id: rec.id,
+    plumber_code: rec.plumber_code,
+    referral_code: rec.referral_code,
+    full_name: rec.full_name,
+    partner_type: rec.partner_type || 'Plumber',
+    mobile_number: rec.mobile_number,
+    registration_date: rec.registration_date,
+    account_status: rec.account_status,
+    membership_level: rec.membership_level,
+    lifetime_referred_sales: sales,
+    threshold_sales: threshold,
+    remaining_to_threshold: Math.max(0, roundMoney(threshold - sales)),
+    progress_pct: progressPct,
+    bonus_points: Number(rec.referral_bonus_points || RECRUIT_BONUS_POINTS),
+    bonus_credited: Boolean(rec.referral_bonus_credited),
+    bonus_credited_at: rec.referral_bonus_credited_at || null,
+  };
+}
 
 // Lookup active plumbers for Billing / Invoice referral attribution
 router.get('/plumbers/lookup', requireAuth, requirePermission('create_invoices', 'manage_loyalty'), async (req, res) => {
@@ -21,6 +88,7 @@ router.get('/plumbers/lookup', requireAuth, requirePermission('create_invoices',
             plumber_code: 1,
             referral_code: 1,
             full_name: 1,
+            partner_type: 1,
             mobile_number: 1,
             membership_level: 1,
             account_status: 1,
@@ -237,23 +305,43 @@ router.get('/plumbers', requireAuth, requirePermission('manage_loyalty'), async 
     if (level && level !== 'All') filter.membership_level = level;
     if (status && status !== 'All') filter.account_status = status;
 
-    const [rawPlumbers, users, pendingReds] = await Promise.all([
+    const [rawPlumbers, allForMap, users, pendingReds] = await Promise.all([
       col('plumbers').find(filter, { projection: { _id: 0 } }).toArray(),
+      col('plumbers').find({}, { projection: { _id: 0, id: 1, full_name: 1, plumber_code: 1, partner_type: 1, referred_by_plumber_id: 1, referral_bonus_credited: 1, referral_bonus_points: 1 } }).toArray(),
       col('users').find({}, { projection: { _id: 0, id: 1, username: 1 } }).toArray(),
       col('reward_redemptions').find({ status: 'Pending' }, { projection: { _id: 0, plumber_id: 1 } }).toArray(),
     ]);
 
     const userMap = new Map(users.map((u) => [u.id, u.username]));
+    const partnerMap = new Map(allForMap.map((x) => [x.id, x]));
+    const recruitsCountMap = new Map();
+    const recruitsUnlockedMap = new Map();
+    for (const x of allForMap) {
+      if (x.referred_by_plumber_id) {
+        recruitsCountMap.set(x.referred_by_plumber_id, (recruitsCountMap.get(x.referred_by_plumber_id) || 0) + 1);
+        if (x.referral_bonus_credited) {
+          recruitsUnlockedMap.set(x.referred_by_plumber_id, (recruitsUnlockedMap.get(x.referred_by_plumber_id) || 0) + 1);
+        }
+      }
+    }
     const pendMap = new Map();
     for (const rr of pendingReds) {
       pendMap.set(rr.plumber_id, (pendMap.get(rr.plumber_id) || 0) + 1);
     }
 
-    let plumbers = rawPlumbers.map((p) => ({
-      ...p,
-      username: p.user_id ? userMap.get(p.user_id) || null : null,
-      pending_redemptions: pendMap.get(p.id) || 0,
-    }));
+    let plumbers = rawPlumbers.map((p) => {
+      const refPartner = p.referred_by_plumber_id ? partnerMap.get(p.referred_by_plumber_id) : null;
+      return {
+        ...p,
+        partner_type: p.partner_type || 'Plumber',
+        username: p.user_id ? userMap.get(p.user_id) || null : null,
+        pending_redemptions: pendMap.get(p.id) || 0,
+        referred_by_name: refPartner?.full_name || null,
+        referred_by_code: refPartner?.plumber_code || p.referred_by_code_snapshot || null,
+        recruits_count: recruitsCountMap.get(p.id) || 0,
+        recruits_unlocked_count: recruitsUnlockedMap.get(p.id) || 0,
+      };
+    });
 
     if (q) {
       plumbers = plumbers.filter(
@@ -288,6 +376,7 @@ router.post('/plumbers', requireAuth, requirePermission('manage_loyalty'), async
     const {
       full_name,
       mobile_number,
+      partner_type,
       address,
       profile_picture,
       registration_date,
@@ -296,6 +385,8 @@ router.post('/plumbers', requireAuth, requirePermission('manage_loyalty'), async
       password,
       plumber_code,
       referral_code,
+      referred_by_plumber_id,
+      referred_by_code,
       notes,
     } = req.body || {};
 
@@ -305,6 +396,14 @@ router.post('/plumbers', requireAuth, requirePermission('manage_loyalty'), async
     if (String(password).length < 6) {
       return res.status(400).json({ error: 'Plumber account password must be at least 6 characters' });
     }
+
+    let referrer = null;
+    try {
+      referrer = await resolveReferrerPartner({ referred_by_plumber_id, referred_by_code });
+    } catch (refErr) {
+      return res.status(refErr.status || 400).json({ error: refErr.message });
+    }
+    const cleanPartnerType = PARTNER_TYPES.includes(partner_type) ? partner_type : 'Plumber';
 
     const cleanUsername = String(username).trim().toLowerCase();
     const allUsers = await col('users').find({}, { projection: { _id: 0, id: 1, username: 1 } }).toArray();
@@ -355,6 +454,7 @@ router.post('/plumbers', requireAuth, requirePermission('manage_loyalty'), async
       user_id: userId,
       plumber_code: nextCode,
       referral_code: nextRef,
+      partner_type: cleanPartnerType,
       full_name: full_name.trim(),
       mobile_number: mobile_number.trim(),
       address: (address || '').trim(),
@@ -363,11 +463,19 @@ router.post('/plumbers', requireAuth, requirePermission('manage_loyalty'), async
       account_status: finalStatus,
       membership_level: 'Bronze',
       lifetime_referred_sales: 0,
+      tier_qualification_sales: 0,
       total_earned_points: 0,
       available_points: 0,
       redeemed_points: 0,
+      recruit_bonus_points_earned: 0,
       carry_forward_sales: 0,
       referred_customers_count: 0,
+      referred_by_plumber_id: referrer ? referrer.id : null,
+      referred_by_code_snapshot: referrer ? referrer.plumber_code : null,
+      referral_bonus_points: RECRUIT_BONUS_POINTS,
+      referral_bonus_threshold: RECRUIT_MIN_SALES,
+      referral_bonus_credited: 0,
+      referral_bonus_credited_at: null,
       notes: (notes || '').trim(),
       created_at: now,
       updated_at: now,
@@ -378,12 +486,14 @@ router.post('/plumbers', requireAuth, requirePermission('manage_loyalty'), async
       'CREATE_PLUMBER',
       'plumber',
       plumberId,
-      `Registered plumber ${full_name.trim()} (${nextCode} / ${nextRef})`
+      `Registered ${cleanPartnerType} ${full_name.trim()} (${nextCode} / ${nextRef})${referrer ? ` • Referred by ${referrer.plumber_code}` : ''}`
     );
     return res.status(201).json({
       id: Number(plumberId),
       plumber_code: nextCode,
       referral_code: nextRef,
+      partner_type: cleanPartnerType,
+      referred_by_plumber_id: referrer ? referrer.id : null,
     });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to register plumber' });
@@ -572,16 +682,28 @@ router.get('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), as
     const rawPlumber = await col('plumbers').findOne({ id }, { projection: { _id: 0 } });
     if (!rawPlumber) return res.status(404).json({ error: 'Plumber not found' });
 
-    const [userRow, rawTransactions, rawRedemptions, ledger, users, milestones] = await Promise.all([
+    const [userRow, rawTransactions, rawRedemptions, ledger, users, milestones, referrerRow, recruitRows] = await Promise.all([
       rawPlumber.user_id ? col('users').findOne({ id: rawPlumber.user_id }, { projection: { _id: 0, username: 1 } }) : null,
       col('referred_sales').find({ plumber_id: id }, { projection: { _id: 0 } }).sort({ invoice_date: -1, id: -1 }).toArray(),
       col('reward_redemptions').find({ plumber_id: id }, { projection: { _id: 0 } }).sort({ requested_at: -1, id: -1 }).toArray(),
       col('points_ledger').find({ plumber_id: id }, { projection: { _id: 0 } }).sort({ created_at: -1, id: -1 }).limit(100).toArray(),
       col('users').find({}, { projection: { _id: 0, id: 1, full_name: 1 } }).toArray(),
       col('reward_milestones').find({}, { projection: { _id: 0, id: 1, title: 1 } }).toArray(),
+      rawPlumber.referred_by_plumber_id
+        ? col('plumbers').findOne({ id: rawPlumber.referred_by_plumber_id }, { projection: { _id: 0, id: 1, plumber_code: 1, referral_code: 1, full_name: 1, partner_type: 1, mobile_number: 1 } })
+        : null,
+      col('plumbers').find({ referred_by_plumber_id: id }, { projection: { _id: 0 } }).sort({ registration_date: -1, id: -1 }).toArray(),
     ]);
 
-    const plumber = { ...rawPlumber, username: userRow?.username || null };
+    const plumber = {
+      ...rawPlumber,
+      partner_type: rawPlumber.partner_type || 'Plumber',
+      username: userRow?.username || null,
+      referred_by_name: referrerRow?.full_name || null,
+      referred_by_code: referrerRow?.plumber_code || rawPlumber.referred_by_code_snapshot || null,
+    };
+    const referredBy = referrerRow ? { ...referrerRow, partner_type: referrerRow.partner_type || 'Plumber' } : null;
+    const recruits = recruitRows.map(formatRecruitRow);
     const userMap = new Map(users.map((u) => [u.id, u.full_name]));
     const milestoneMap = new Map(milestones.map((m) => [m.id, m.title]));
 
@@ -630,7 +752,12 @@ router.get('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), as
         current_month_sales: currentMonthSales,
         current_month_earned_points: currentMonthPoints,
         carry_forward_sales: plumber.carry_forward_sales,
+        recruit_bonus_points_earned: Number(plumber.recruit_bonus_points_earned || 0),
+        recruits_count: recruits.length,
+        recruits_unlocked_count: recruits.filter((r) => r.bonus_credited).length,
       },
+      referredBy,
+      recruits,
       analytics,
       transactions,
       redemptions,
@@ -669,7 +796,18 @@ router.get('/plumbers/:id/analytics', requireAuth, requireRole('Admin'), async (
 // Edit plumber details
 router.put('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
   const id = Number(req.params.id);
-  const { full_name, mobile_number, address, profile_picture, account_status, notes, new_password } = req.body || {};
+  const {
+    full_name,
+    partner_type,
+    mobile_number,
+    address,
+    profile_picture,
+    account_status,
+    referred_by_plumber_id,
+    referred_by_code,
+    notes,
+    new_password,
+  } = req.body || {};
   try {
     const existing = await col('plumbers').findOne({ id }, { projection: { _id: 0 } });
     if (!existing) return res.status(404).json({ error: 'Plumber not found' });
@@ -682,20 +820,50 @@ router.put('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), as
       return res.status(400).json({ error: 'New password must be at least 6 characters' });
     }
 
+    const referrerSpecified = referred_by_plumber_id !== undefined || referred_by_code !== undefined;
+    let nextReferrer = null;
+    if (referrerSpecified) {
+      try {
+        nextReferrer = await resolveReferrerPartner({
+          referred_by_plumber_id,
+          referred_by_code,
+          excludePlumberId: id,
+        });
+      } catch (refErr) {
+        return res.status(refErr.status || 400).json({ error: refErr.message });
+      }
+    }
+
     const nextFullName = full_name !== undefined ? full_name.trim() : existing.full_name;
+    const nextPartnerType = partner_type && PARTNER_TYPES.includes(partner_type) ? partner_type : existing.partner_type || 'Plumber';
+    const prevReferrerId = existing.referred_by_plumber_id ? Number(existing.referred_by_plumber_id) : null;
+    const newReferrerId = referrerSpecified ? (nextReferrer ? nextReferrer.id : null) : prevReferrerId;
+
     await updateDoc(
       'plumbers',
       { id },
       {
         full_name: nextFullName,
+        partner_type: nextPartnerType,
         mobile_number: mobile_number !== undefined ? mobile_number.trim() : existing.mobile_number,
         address: address !== undefined ? address.trim() : existing.address,
         profile_picture: profile_picture !== undefined ? profile_picture : existing.profile_picture,
         account_status: nextStatus,
+        referred_by_plumber_id: newReferrerId,
+        referred_by_code_snapshot: referrerSpecified
+          ? (nextReferrer ? nextReferrer.plumber_code : null)
+          : (existing.referred_by_code_snapshot || null),
+        referral_bonus_points: existing.referral_bonus_points || RECRUIT_BONUS_POINTS,
+        referral_bonus_threshold: existing.referral_bonus_threshold || RECRUIT_MIN_SALES,
         notes: notes !== undefined ? notes : existing.notes,
         updated_at: nowSqlDate(),
       }
     );
+
+    if (referrerSpecified && prevReferrerId !== newReferrerId) {
+      await recalculatePlumberLoyalty(null, id, req.user);
+      if (prevReferrerId) await recalculatePlumberLoyalty(null, prevReferrerId, req.user);
+    }
 
     if (existing.user_id) {
       const userPatch = {
@@ -706,7 +874,7 @@ router.put('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), as
       await updateDoc('users', { id: existing.user_id }, userPatch);
     }
 
-    await logAudit(req.user, 'UPDATE_PLUMBER', 'plumber', id, `Updated plumber ${existing.plumber_code} (${nextStatus})`);
+    await logAudit(req.user, 'UPDATE_PLUMBER', 'plumber', id, `Updated ${nextPartnerType} ${existing.plumber_code} (${nextStatus})`);
     return res.status(200).json({ ok: true });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Failed to update plumber' });
@@ -1004,6 +1172,55 @@ router.post('/sales/:id/verify', requireAuth, requirePermission('manage_loyalty'
     return res.status(500).json({ error: err?.message || 'Failed to verify referral' });
   } finally {
     // Verify referral finalized
+  }
+});
+
+// Mark full customer payment received on a referred sale (syncs linked invoice + triggers points credit)
+router.post('/sales/:id/mark-paid', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
+  const id = Number(req.params.id);
+  const { payment_method, payment_date, notes } = req.body || {};
+  try {
+    const existing = await col('referred_sales').findOne({ id }, { projection: { _id: 0 } });
+    if (!existing) return res.status(404).json({ error: 'Referred sale not found' });
+    if (existing.transaction_status === 'Cancelled' || existing.transaction_status === 'Returned') {
+      return res.status(400).json({ error: `Cannot mark ${existing.transaction_status} sale as Paid` });
+    }
+
+    const now = nowSqlDate();
+    if (existing.invoice_id) {
+      const inv = await col('invoices').findOne({ id: existing.invoice_id }, { projection: { _id: 0 } });
+      if (inv) {
+        const balance = roundMoney(Math.max(0, Number(inv.grand_total || 0) - Number(inv.paid_amount || 0)));
+        if (balance > 0 && inv.customer_id) {
+          await insertDoc('payments', {
+            customer_id: inv.customer_id,
+            invoice_id: inv.id,
+            amount: balance,
+            payment_date: payment_date || todayDate(),
+            method: payment_method || 'Cash',
+            reference: 'LOYALTY-FULL-PAY',
+            notes: notes || `Full customer payment recorded on ${inv.invoice_number}`,
+            created_by: req.user.id,
+          });
+        }
+        await updateDoc('invoices', { id: inv.id }, { paid_amount: roundMoney(inv.grand_total || 0), payment_status: 'Paid' });
+      }
+    }
+
+    await updateDoc('referred_sales', { id }, { payment_status: 'Paid', updated_at: now });
+    const updatedPlumber = await recalculatePlumberLoyalty(null, existing.plumber_id, req.user);
+    await logAudit(
+      req.user,
+      'MARK_SALE_PAID',
+      'referred_sale',
+      id,
+      `Marked full customer payment received on ${existing.invoice_number} for ${existing.plumber_code_snapshot}`
+    );
+    return res.status(200).json({ ok: true, plumber: updatedPlumber });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Failed to mark customer payment received' });
+  } finally {
+    // Mark sale paid finalized
   }
 });
 

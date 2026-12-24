@@ -6,6 +6,7 @@ import {
   Camera,
   CheckCircle2,
   Coins,
+  CreditCard,
   Crown,
   Edit3,
   Eye,
@@ -45,6 +46,7 @@ import {
 } from '../components/LoyaltyHelpers';
 import {
   MembershipLevel,
+  PartnerType,
   PlumberAccountStatus,
   PlumberSummary,
   ReferredSale,
@@ -97,6 +99,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
   const [editingPlumber, setEditingPlumber] = useState<PlumberSummary | null>(null);
   const [pForm, setPForm] = useState({
     full_name: '',
+    partner_type: 'Plumber' as PartnerType,
     mobile_number: '',
     address: '',
     profile_picture: '',
@@ -106,6 +109,8 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
     password: '',
     plumber_code: '',
     referral_code: '',
+    referred_by_plumber_id: '',
+    referred_by_code: '',
     notes: '',
   });
 
@@ -232,6 +237,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
     setEditingPlumber(null);
     setPForm({
       full_name: '',
+      partner_type: 'Plumber',
       mobile_number: '',
       address: '',
       profile_picture: '',
@@ -241,6 +247,8 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
       password: '',
       plumber_code: '',
       referral_code: '',
+      referred_by_plumber_id: '',
+      referred_by_code: '',
       notes: '',
     });
     setPlumberModalOpen(true);
@@ -250,6 +258,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
     setEditingPlumber(p);
     setPForm({
       full_name: p.full_name,
+      partner_type: (p.partner_type || 'Plumber') as PartnerType,
       mobile_number: p.mobile_number,
       address: p.address || '',
       profile_picture: p.profile_picture || '',
@@ -259,6 +268,8 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
       password: '',
       plumber_code: p.plumber_code,
       referral_code: p.referral_code,
+      referred_by_plumber_id: p.referred_by_plumber_id ? String(p.referred_by_plumber_id) : '',
+      referred_by_code: p.referred_by_code || '',
       notes: p.notes || '',
     });
     setPlumberModalOpen(true);
@@ -275,21 +286,28 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
           method: 'PUT',
           body: JSON.stringify({
             full_name: pForm.full_name,
+            partner_type: pForm.partner_type,
             mobile_number: pForm.mobile_number,
             address: pForm.address,
             profile_picture: pForm.profile_picture,
             account_status: pForm.account_status,
+            referred_by_plumber_id: pForm.referred_by_plumber_id ? Number(pForm.referred_by_plumber_id) : null,
+            referred_by_code: !pForm.referred_by_plumber_id ? pForm.referred_by_code : undefined,
             notes: pForm.notes,
             new_password: pForm.password || undefined,
           }),
         });
-        setSuccessMsg(`Updated plumber ${editingPlumber.plumber_code}.`);
+        setSuccessMsg(`Updated ${pForm.partner_type} ${editingPlumber.plumber_code}.`);
       } else {
-        const res = await apiFetch<{ plumber_code: string; referral_code: string }>('/api/loyalty/plumbers', {
+        const res = await apiFetch<{ plumber_code: string; referral_code: string; partner_type?: string }>('/api/loyalty/plumbers', {
           method: 'POST',
-          body: JSON.stringify(pForm),
+          body: JSON.stringify({
+            ...pForm,
+            referred_by_plumber_id: pForm.referred_by_plumber_id ? Number(pForm.referred_by_plumber_id) : undefined,
+            referred_by_code: !pForm.referred_by_plumber_id && pForm.referred_by_code.trim() ? pForm.referred_by_code.trim() : undefined,
+          }),
         });
-        setSuccessMsg(`Registered plumber ${res.plumber_code} (Referral: ${res.referral_code}).`);
+        setSuccessMsg(`Registered ${res.partner_type || pForm.partner_type} ${res.plumber_code} (Referral: ${res.referral_code}).`);
       }
       setPlumberModalOpen(false);
       await refreshAll();
@@ -410,7 +428,22 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
     setSuccessMsg('');
     try {
       await apiFetch(`/api/loyalty/sales/${saleId}/verify`, { method: 'POST' });
-      setSuccessMsg('Referral verified and points credited.');
+      setSuccessMsg('Referral verified. Points credit automatically once full customer payment is received.');
+      await refreshAll();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  async function handleMarkSalePaid(s: ReferredSale) {
+    setError('');
+    setSuccessMsg('');
+    try {
+      await apiFetch(`/api/loyalty/sales/${s.id}/mark-paid`, {
+        method: 'POST',
+        body: JSON.stringify({ payment_method: 'Cash' }),
+      });
+      setSuccessMsg(`Full customer payment marked Paid for ${s.invoice_number} — points & eligible referral bonus updated.`);
       await refreshAll();
     } catch (err: any) {
       setError(err.message);
@@ -488,6 +521,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
         {plumberModalOpen && (
           <PlumberFormModal
             editingPlumber={editingPlumber}
+            existingPartners={plumbers}
             pForm={pForm}
             setPForm={setPForm}
             busy={busy}
@@ -1099,7 +1133,18 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
                         >
                           {p.plumber_code}
                         </button>
-                        <div className="text-[10px] text-slate-400 font-normal">{p.referral_code}</div>
+                        <div className="flex flex-wrap items-center gap-1 mt-0.5 font-sans">
+                          <span className="text-[10px] font-mono text-slate-400">{p.referral_code}</span>
+                          <span
+                            className={`text-[9px] px-1.5 py-0.2 rounded font-bold uppercase ${
+                              p.partner_type === 'Electrician'
+                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                : 'bg-sky-50 text-sky-700 border border-sky-200'
+                            }`}
+                          >
+                            {p.partner_type || 'Plumber'}
+                          </span>
+                        </div>
                       </td>
                       <td className="px-3 py-3 text-center">
                         <div className="flex justify-center">
@@ -1113,6 +1158,17 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
                         >
                           {p.full_name}
                         </button>
+                        {p.referred_by_code && (
+                          <div className="text-[10px] font-normal text-indigo-700 mt-0.5">
+                            Referred by {p.referred_by_name ? `${p.referred_by_name} (${p.referred_by_code})` : p.referred_by_code}
+                            {p.referral_bonus_credited ? ' • +500 Bonus Unlocked' : ` • ${formatRs(Math.max(0, 30000 - Number(p.lifetime_referred_sales || 0)), currencySymbol)} to bonus`}
+                          </div>
+                        )}
+                        {Number(p.recruits_count || 0) > 0 && (
+                          <div className="text-[10px] font-normal text-emerald-700 mt-0.5">
+                            Invited: {p.recruits_count} partner(s) ({p.recruits_unlocked_count || 0} unlocked 500 pts)
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-slate-600 whitespace-nowrap">{p.mobile_number}</td>
                       <td className="px-3 py-3 text-slate-600 whitespace-nowrap">{p.registration_date}</td>
@@ -1238,7 +1294,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
 
           <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-2.5 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2">
             <span>
-              <strong>Official Points Policy:</strong> Every Rs. 100 in verified &amp; paid eligible sales = 1 Point (Rs. 1 Credit). Remaining sales under Rs. 100 carry forward automatically. Cancelled/Returned invoices reverse points.
+              <strong>Points &amp; Full-Payment Rule:</strong> Slab rates (Bronze 1.0, Silver 1.2, Gold 1.5, Platinum 2.0 per Rs. 100) credit <strong>ONLY after the shop receives full customer payment (Paid)</strong> &amp; verification. Referring partner also earns <strong>+500 bonus pts</strong> when a new Plumber/Electrician crosses Rs. 30,000 verified paid sales.
             </span>
           </div>
 
@@ -1315,10 +1371,24 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
                         </span>
                       </td>
                       <td className="px-3 py-3 text-right font-bold text-blue-700">
-                        {s.points_earned > 0 ? `+${formatNumber(s.points_earned)}` : '0'}
+                        <div>{s.points_earned > 0 ? `+${formatNumber(s.points_earned)}` : '0'}</div>
+                        {s.payment_status !== 'Paid' && (s.transaction_status === 'Verified' || s.transaction_status === 'Pending') && (
+                          <div className="text-[10px] font-medium text-amber-700 whitespace-nowrap">
+                            Awaiting full pay
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-center whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
+                          {s.payment_status !== 'Paid' && (s.transaction_status === 'Verified' || s.transaction_status === 'Pending') && (
+                            <button
+                              onClick={() => handleMarkSalePaid(s)}
+                              title="Mark Full Customer Payment Received & Release Points"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 text-[11px] font-semibold cursor-pointer"
+                            >
+                              <CreditCard className="w-3 h-3" /> Mark Paid
+                            </button>
+                          )}
                           <button
                             onClick={() => openEditSaleModal(s)}
                             title="Edit Sale / Payment / Status"
@@ -1496,9 +1566,10 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
       )}
 
       {/* Register / Edit Plumber Modal */}
-      {plumberModalOpen && (
+        {plumberModalOpen && (
         <PlumberFormModal
           editingPlumber={editingPlumber}
+          existingPartners={plumbers}
           pForm={pForm}
           setPForm={setPForm}
           busy={busy}
@@ -1783,6 +1854,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
 
 function PlumberFormModal({
   editingPlumber,
+  existingPartners,
   pForm,
   setPForm,
   busy,
@@ -1791,6 +1863,7 @@ function PlumberFormModal({
   onFileUpload,
 }: {
   editingPlumber: PlumberSummary | null;
+  existingPartners: PlumberSummary[];
   pForm: any;
   setPForm: React.Dispatch<React.SetStateAction<any>>;
   busy: boolean;
@@ -1798,12 +1871,13 @@ function PlumberFormModal({
   onSubmit: (e: React.FormEvent) => void;
   onFileUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
 }) {
+  const selectableReferrers = existingPartners.filter((x) => !editingPlumber || x.id !== editingPlumber.id);
   return (
     <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl max-w-xl w-full shadow-xl overflow-hidden max-h-[90vh] flex flex-col">
         <div className="bg-navy-900 text-white px-6 py-4 flex items-center justify-between">
           <h3 className="font-bold text-base">
-            {editingPlumber ? `Edit Plumber (${editingPlumber.plumber_code})` : 'Register New Plumber'}
+            {editingPlumber ? `Edit ${pForm.partner_type || 'Plumber'} (${editingPlumber.plumber_code})` : 'Register New Plumber / Electrician'}
           </h3>
           <button onClick={onClose} className="text-slate-300 hover:text-white cursor-pointer">
             <X className="w-5 h-5" />
@@ -1845,7 +1919,18 @@ function PlumberFormModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Partner Type *</label>
+              <select
+                value={pForm.partner_type || 'Plumber'}
+                onChange={(e) => setPForm({ ...pForm, partner_type: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-semibold"
+              >
+                <option value="Plumber">Plumber</option>
+                <option value="Electrician">Electrician</option>
+              </select>
+            </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Full Name *</label>
               <input
@@ -1866,6 +1951,61 @@ function PlumberFormModal({
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
               />
             </div>
+          </div>
+
+          <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-indigo-950">
+                Referred By Existing Plumber / Electrician (Optional • 500 Bonus Pts)
+              </label>
+              <span className="text-[10px] font-semibold bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full">
+                Unlocks after Rs. 30,000 paid sales
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <select
+                value={pForm.referred_by_plumber_id}
+                onChange={(e) => {
+                  const idVal = e.target.value;
+                  const match = selectableReferrers.find((x) => String(x.id) === idVal);
+                  setPForm({
+                    ...pForm,
+                    referred_by_plumber_id: idVal,
+                    referred_by_code: match ? match.plumber_code : '',
+                  });
+                }}
+                className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-xs bg-white"
+              >
+                <option value="">No Referrer (Direct Registration)</option>
+                {selectableReferrers.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.plumber_code} — {x.full_name} ({x.partner_type || 'Plumber'})
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={pForm.referred_by_code}
+                onChange={(e) => {
+                  const codeVal = e.target.value;
+                  const match = selectableReferrers.find(
+                    (x) =>
+                      x.plumber_code.toLowerCase() === codeVal.trim().toLowerCase() ||
+                      x.referral_code.toLowerCase() === codeVal.trim().toLowerCase()
+                  );
+                  setPForm({
+                    ...pForm,
+                    referred_by_code: codeVal,
+                    referred_by_plumber_id: match ? String(match.id) : '',
+                  });
+                }}
+                placeholder="Or enter Referrer ID / Ref Code (e.g. PLB-1001)"
+                className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-xs font-mono bg-white"
+              />
+            </div>
+            <p className="text-[11px] text-indigo-800">
+              When this new Plumber / Electrician achieves <strong>Rs. 30,000</strong> in verified &amp; fully paid shop sales, <strong>500 bonus points</strong> automatically credit to the referrer&apos;s account.
+            </p>
           </div>
 
           <div>

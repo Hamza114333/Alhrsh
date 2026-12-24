@@ -5,6 +5,7 @@ import {
   Calendar,
   Camera,
   CheckCircle2,
+  CreditCard,
   Edit3,
   Gift,
   Lock,
@@ -14,6 +15,8 @@ import {
   ShieldCheck,
   TrendingUp,
   UserCheck,
+  UserPlus,
+  Users,
   UserX,
   Wallet,
   XCircle,
@@ -33,7 +36,7 @@ import {
   formatRs,
   resizeImageToDataUrl,
 } from '../components/LoyaltyHelpers';
-import { MembershipTierInfo, PlumberSummary, PointsLedgerEntry, ReferredSale, RewardRedemption } from '../types';
+import { MembershipTierInfo, PlumberSummary, PointsLedgerEntry, RecruitSummary, ReferredSale, RewardRedemption } from '../types';
 
 interface Props {
   plumberId: number;
@@ -71,6 +74,15 @@ interface PlumberAnalytics {
 
 interface ProfileResponse {
   plumber: PlumberSummary;
+  referredBy?: {
+    id: number;
+    plumber_code: string;
+    referral_code: string;
+    full_name: string;
+    partner_type?: 'Plumber' | 'Electrician';
+    mobile_number?: string;
+  } | null;
+  recruits?: RecruitSummary[];
   tierInfo: MembershipTierInfo;
   stats: {
     total_referred_sales: number;
@@ -82,6 +94,9 @@ interface ProfileResponse {
     current_month_sales: number;
     current_month_earned_points: number;
     carry_forward_sales: number;
+    recruit_bonus_points_earned?: number;
+    recruits_count?: number;
+    recruits_unlocked_count?: number;
   };
   analytics?: PlumberAnalytics | null;
   transactions: ReferredSale[];
@@ -185,6 +200,24 @@ export default function PlumberProfilePage({
     }
   }
 
+  async function handleMarkSalePaid(tx: ReferredSale) {
+    setBusyId(tx.id);
+    setError('');
+    setMsg('');
+    try {
+      await apiFetch(`/api/loyalty/sales/${tx.id}/mark-paid`, {
+        method: 'POST',
+        body: JSON.stringify({ payment_method: 'Cash' }),
+      });
+      setMsg(`Full customer payment marked Paid for ${tx.invoice_number} — points updated.`);
+      await loadProfile();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -218,7 +251,7 @@ export default function PlumberProfilePage({
     );
   }
 
-  const { plumber, tierInfo, stats, transactions, redemptions, ledger } = data;
+  const { plumber, referredBy, recruits = [], tierInfo, stats, transactions, redemptions, ledger } = data;
   const tierStyle = TIER_STYLES[plumber.membership_level] || TIER_STYLES.Bronze;
 
   return (
@@ -373,6 +406,32 @@ export default function PlumberProfilePage({
               <div className="text-xs text-slate-400">Portal Username</div>
               <div className="font-mono text-slate-700 mt-0.5">{plumber.username || '-'}</div>
             </div>
+            <div>
+              <div className="text-xs text-slate-400">Partner Category</div>
+              <div className="font-semibold text-indigo-800 mt-0.5">{plumber.partner_type || 'Plumber'}</div>
+            </div>
+            {referredBy && (
+              <div className="sm:col-span-2 lg:col-span-3 bg-indigo-50/70 border border-indigo-200 rounded-xl px-3.5 py-2.5">
+                <div className="text-[11px] font-bold text-indigo-900 uppercase tracking-wide flex items-center gap-1.5">
+                  <UserPlus className="w-3.5 h-3.5 text-indigo-600" />
+                  Referred / Introduced By Existing Partner
+                </div>
+                <div className="text-xs text-indigo-950 mt-1 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong>{referredBy.full_name}</strong> ({referredBy.plumber_code} • {referredBy.partner_type || 'Plumber'})
+                  </span>
+                  {plumber.referral_bonus_credited ? (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[11px]">
+                      +500 Pts Bonus Unlocked ({plumber.referral_bonus_credited_at || 'Credited'})
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold text-[11px]">
+                      {formatRs(Math.max(0, 30000 - Number(stats.total_referred_sales || 0)), currencySymbol)} more sales to unlock 500 pts for {referredBy.plumber_code}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="sm:col-span-2 lg:col-span-4">
               <div className="text-xs text-slate-400 flex items-center gap-1">
                 <MapPin className="w-3 h-3" /> Address
@@ -431,6 +490,63 @@ export default function PlumberProfilePage({
           </div>
         </div>
       </div>
+
+      {/* Partner Recruitment / Referral Bonus (500 Pts per Rs. 30,000 recruit) */}
+      {(recruits.length > 0 || Number(stats.recruit_bonus_points_earned || 0) > 0) && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Users className="w-4 h-4 text-indigo-600" />
+                Recruited Plumbers &amp; Electricians ({recruits.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                500 bonus points credit automatically when a recruited partner reaches Rs. 30,000 in verified &amp; fully paid shop sales.
+              </p>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+              Recruit Bonuses Earned: +{formatNumber(stats.recruit_bonus_points_earned || 0)} pts
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {recruits.map((rec) => (
+              <div key={rec.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-slate-900 text-sm">{rec.full_name}</div>
+                    <div className="text-[11px] font-mono text-slate-500">
+                      {rec.plumber_code} • {rec.partner_type} • Reg: {rec.registration_date}
+                    </div>
+                  </div>
+                  {rec.bonus_credited ? (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">
+                      +{rec.bonus_points} Pts Earned
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold shrink-0">
+                      In Progress
+                    </span>
+                  )}
+                </div>
+                <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${rec.bonus_credited ? 'bg-emerald-500' : 'bg-indigo-500'}`}
+                    style={{ width: `${rec.progress_pct}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-[11px] text-slate-600">
+                  <span>{formatRs(rec.lifetime_referred_sales, currencySymbol)} verified paid</span>
+                  <span>
+                    {rec.bonus_credited
+                      ? `Unlocked ${rec.bonus_credited_at || ''}`
+                      : `${formatRs(rec.remaining_to_threshold, currencySymbol)} to 30k`}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Strictly Admin-Only Sales Analytics (Month-wise & Year-wise Graphs) */}
       {isAdmin && data.analytics && (() => {
@@ -757,7 +873,10 @@ export default function PlumberProfilePage({
                       )}
                     </td>
                     <td className="px-4 py-3 text-right font-bold text-blue-700">
-                      {tx.points_earned > 0 ? `+${formatNumber(tx.points_earned)}` : '0'}
+                      <div>{tx.points_earned > 0 ? `+${formatNumber(tx.points_earned)}` : '0'}</div>
+                      {tx.payment_status !== 'Paid' && (tx.transaction_status === 'Verified' || tx.transaction_status === 'Pending') && (
+                        <div className="text-[10px] font-medium text-amber-700">Awaiting full payment</div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-center">
                       <span
@@ -787,6 +906,16 @@ export default function PlumberProfilePage({
                     </td>
                     <td className="px-4 py-3 text-center">
                       <div className="inline-flex items-center gap-1">
+                        {tx.payment_status !== 'Paid' && (tx.transaction_status === 'Verified' || tx.transaction_status === 'Pending') && (
+                          <button
+                            disabled={busyId === tx.id}
+                            onClick={() => handleMarkSalePaid(tx)}
+                            title="Mark Full Customer Payment Received & Credit Points"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 text-[11px] font-semibold cursor-pointer"
+                          >
+                            <CreditCard className="w-3 h-3" /> Paid
+                          </button>
+                        )}
                         {tx.transaction_status === 'Pending' && (
                           <button
                             disabled={busyId === tx.id}
@@ -914,9 +1043,11 @@ export default function PlumberProfilePage({
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold ${
                           l.entry_type === 'EARN'
                             ? 'bg-emerald-50 text-emerald-700'
-                            : l.entry_type === 'REDEEM'
-                              ? 'bg-blue-50 text-blue-700'
-                              : 'bg-red-50 text-red-700'
+                            : l.entry_type === 'RECRUIT_BONUS'
+                              ? 'bg-indigo-50 text-indigo-700'
+                              : l.entry_type === 'REDEEM'
+                                ? 'bg-blue-50 text-blue-700'
+                                : 'bg-red-50 text-red-700'
                         }`}
                       >
                         <CheckCircle2 className="w-3 h-3" />

@@ -1371,10 +1371,10 @@ export default function BillingPage({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-900">
                     <Award className="w-4 h-4 text-indigo-600" />
-                    Plumber Referral Attribution (Optional)
+                    Plumber / Electrician Referral Attribution (Optional)
                   </div>
                   <span className="text-[11px] text-indigo-700">
-                    1 Point per Rs. 100 eligible paid sales • Independent walk-ins do not qualify
+                    Slab pts credit only after full customer payment (Paid) • Walk-ins excluded
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -1505,7 +1505,15 @@ export default function BillingPage({
                     <tr key={inv.id} className="hover:bg-slate-50">
                       <td className="px-4 py-3 font-semibold text-navy-900">{inv.invoice_number}</td>
                       <td className="px-4 py-3 text-slate-600">{inv.invoice_date}</td>
-                      <td className="px-4 py-3 font-medium">{inv.customer_name}</td>
+                      <td className="px-4 py-3 font-medium">
+                        <div>{inv.customer_name}</div>
+                        {inv.plumber_code && (
+                          <div className="text-[11px] text-indigo-700 font-normal">
+                            Ref: {inv.plumber_code}
+                            {inv.payment_status !== 'Paid' && ' • Points held until Paid'}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3">
                         <div className="text-slate-900">{inv.brand_name}</div>
                         <div className="text-xs text-slate-400">{inv.price_list_name}</div>
