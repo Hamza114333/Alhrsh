@@ -302,8 +302,14 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
                   <div className="text-4xl sm:text-5xl font-extrabold tracking-tight mt-2">
                     {formatNumber(stats.available_points)} <span className="text-xl sm:text-2xl font-bold text-emerald-200">POINTS</span>
                   </div>
-                  <div className="mt-2 inline-flex items-center gap-2 bg-white/15 border border-white/20 px-3.5 py-1.5 rounded-full text-sm font-semibold">
-                    Shopping Credit: {formatRs(stats.shopping_credit_value, currencySymbol)}
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center gap-2 bg-white/15 border border-white/20 px-3.5 py-1.5 rounded-full text-sm font-semibold">
+                      Shopping Credit: {formatRs(stats.shopping_credit_value, currencySymbol)}
+                    </div>
+                    <div className="inline-flex items-center gap-1.5 bg-indigo-500/30 border border-indigo-300/40 px-3 py-1.5 rounded-full text-xs font-semibold text-indigo-100">
+                      <UserPlus className="w-3.5 h-3.5 text-amber-300" />
+                      Registered Partners: {formatNumber(stats.recruits_count ?? (data.recruits || []).length)} (+{formatNumber(stats.recruit_bonus_points_earned || 0)} bonus pts)
+                    </div>
                   </div>
                 </div>
 
@@ -410,8 +416,8 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
           {/* Interactive 4-Tier Earning Rate Ladder */}
           <TierRateCardsStrip activeLevel={plumber.membership_level} />
 
-          {/* Main Statistics Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          {/* Main Statistics Grid (Includes Registered Plumbers & Bonus Points Breakdown) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <button
               type="button"
               onClick={() => onNavigateSection('rewards')}
@@ -434,7 +440,9 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
               <div>
                 <div className="text-xs font-semibold text-slate-500">Total Earned Points</div>
                 <div className="text-2xl font-extrabold text-blue-700 mt-1">{formatNumber(stats.total_earned_points)}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">This month: +{formatNumber(stats.current_month_points)} pts</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  Sales: {formatNumber(Math.max(0, Number(stats.total_earned_points || 0) - Number(stats.recruit_bonus_points_earned || 0)))} + Bonus: {formatNumber(stats.recruit_bonus_points_earned || 0)}
+                </div>
               </div>
               <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
                 <Sparkles className="w-4 h-4" />
@@ -480,10 +488,116 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
                 <div className="text-2xl font-extrabold text-slate-900 mt-1">{formatNumber(stats.referred_customers_count)}</div>
                 <div className="text-[11px] text-slate-400 mt-0.5">Verified referrals</div>
               </div>
-              <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-slate-700 text-white flex items-center justify-center shrink-0">
                 <Users className="w-4 h-4" />
               </div>
             </button>
+            <button
+              type="button"
+              onClick={() => onNavigateSection('referrals')}
+              className="text-left bg-gradient-to-br from-indigo-50 to-blue-50 border border-indigo-200 hover:border-indigo-400 rounded-2xl p-4 shadow-xs hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer flex items-start justify-between gap-2"
+            >
+              <div>
+                <div className="text-xs font-bold text-indigo-800">Plumbers Registered By Me</div>
+                <div className="text-2xl font-extrabold text-indigo-950 mt-1">
+                  {formatNumber(stats.recruits_count ?? (data.recruits || []).length)}
+                </div>
+                <div className="text-[11px] text-indigo-700 mt-0.5">
+                  {formatNumber(stats.recruits_unlocked_count ?? (data.recruits || []).filter((r) => r.bonus_credited).length)} reached Rs. 30,000
+                </div>
+              </div>
+              <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                <UserPlus className="w-4 h-4" />
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateSection('referrals')}
+              className="sm:col-span-2 text-left bg-gradient-to-r from-indigo-50 via-white to-emerald-50 border-2 border-emerald-200 hover:border-emerald-400 rounded-2xl p-4 shadow-xs hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-3"
+            >
+              <div>
+                <div className="text-xs font-bold text-emerald-800">Points Earned From New Plumbers / Electricians Registered By Me</div>
+                <div className="text-2xl font-extrabold text-emerald-900 mt-1">
+                  +{formatNumber(stats.recruit_bonus_points_earned || 0)} Points
+                  <span className="text-sm font-bold text-emerald-700 ml-2">
+                    ({formatRs(stats.recruit_bonus_points_earned || 0, currencySymbol)} Credit)
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-600 mt-0.5">
+                  +500 pts bonus unlocks when each invited partner reaches Rs. 30,000 verified paid sales
+                </div>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <Award className="w-5 h-5" />
+              </div>
+            </button>
+          </div>
+
+          {/* Dedicated Dashboard Panel: My Registered Plumbers & Points Source Breakdown */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-slate-900 text-sm sm:text-base flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-indigo-600" />
+                  Plumbers &amp; Electricians Registered Under My ID ({(data.recruits || []).length})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Shows every new Plumber/Electrician you referred and the <strong>+500 bonus points</strong> earned from their Rs. 30,000 verified paid shop sales.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-800 font-bold">
+                  From Sales: {formatNumber(Math.max(0, Number(stats.total_earned_points || 0) - Number(stats.recruit_bonus_points_earned || 0)))} pts
+                </span>
+                <span className="px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
+                  From Registered Plumbers: +{formatNumber(stats.recruit_bonus_points_earned || 0)} pts
+                </span>
+              </div>
+            </div>
+
+            {(data.recruits || []).length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {(data.recruits || []).map((rec) => (
+                  <div key={rec.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-slate-900 text-sm">{rec.full_name}</div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {rec.plumber_code} • {rec.partner_type} • Reg: {rec.registration_date}
+                        </div>
+                      </div>
+                      {rec.bonus_credited ? (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">
+                          +{rec.bonus_points} Pts Added
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold shrink-0">
+                          {rec.progress_pct}% of 30k
+                        </span>
+                      )}
+                    </div>
+                    <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${rec.bonus_credited ? 'bg-emerald-500' : 'bg-indigo-500'}`}
+                        style={{ width: `${rec.progress_pct}%` }}
+                      />
+                    </div>
+                    <div className="flex justify-between text-[11px] text-slate-600">
+                      <span>Paid Sales: {formatRs(rec.lifetime_referred_sales, currencySymbol)}</span>
+                      <span>
+                        {rec.bonus_credited
+                          ? `Credited ${rec.bonus_credited_at || ''}`
+                          : `${formatRs(rec.remaining_to_threshold, currencySymbol)} left for +500 pts`}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-indigo-200 bg-indigo-50/50 px-4 py-3.5 text-xs text-indigo-900">
+                You have registered <strong>0 Plumbers/Electricians</strong> so far. Share your ID <strong className="font-mono">{plumber.plumber_code}</strong> when a new Plumber or Electrician registers at the shop — once they complete <strong>Rs. 30,000</strong> paid sales, you will earn <strong>+500 Points</strong>!
+              </div>
+            )}
           </div>
 
           {/* Interactive Monthly Performance Chart + Live Points Calculator */}

@@ -442,10 +442,10 @@ export default function PlumberProfilePage({
         </div>
       </div>
 
-      {/* Performance Statistics (All 8 Required Metrics) */}
+      {/* Performance Statistics (All Required Metrics + Partner Referral Bonus) */}
       <div>
         <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-3">Performance Statistics</h3>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
           <div className="bg-white p-4 rounded-xl border border-slate-200">
             <div className="text-xs text-slate-500">Total Referred Sales</div>
             <div className="text-xl font-bold text-navy-900 mt-1">{formatRs(stats.total_referred_sales, currencySymbol)}</div>
@@ -461,7 +461,9 @@ export default function PlumberProfilePage({
           <div className="bg-white p-4 rounded-xl border border-slate-200">
             <div className="text-xs text-slate-500">Total Earned Points</div>
             <div className="text-xl font-bold text-blue-700 mt-1">{formatNumber(stats.total_earned_points)} pts</div>
-            <div className="text-[11px] text-slate-400 mt-0.5">Current Rate: {tierInfo.ratePer100 ?? 1} pts / Rs. 100</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              Sales: {formatNumber(Math.max(0, Number(stats.total_earned_points || 0) - Number(stats.recruit_bonus_points_earned || 0)))} + Bonus: {formatNumber(stats.recruit_bonus_points_earned || 0)}
+            </div>
           </div>
           <div className="bg-emerald-50 p-4 rounded-xl border border-emerald-200">
             <div className="text-xs text-emerald-800 font-medium">Available Points</div>
@@ -488,26 +490,53 @@ export default function PlumberProfilePage({
             </div>
             <div className="text-xl font-bold text-indigo-700 mt-1">{formatNumber(stats.current_month_earned_points)} pts</div>
           </div>
+          <div className="bg-indigo-50 p-4 rounded-xl border border-indigo-200">
+            <div className="text-xs text-indigo-800 font-semibold flex items-center gap-1">
+              <UserPlus className="w-3.5 h-3.5 text-indigo-600" /> Plumbers Registered
+            </div>
+            <div className="text-xl font-extrabold text-indigo-950 mt-1">
+              {formatNumber(stats.recruits_count ?? recruits.length)}
+            </div>
+            <div className="text-[11px] text-indigo-700 mt-0.5">
+              {formatNumber(stats.recruits_unlocked_count ?? recruits.filter((r) => r.bonus_credited).length)} completed Rs. 30,000
+            </div>
+          </div>
+          <div className="bg-gradient-to-br from-indigo-50 to-emerald-50 p-4 rounded-xl border border-emerald-200">
+            <div className="text-xs text-emerald-800 font-semibold flex items-center gap-1">
+              <Users className="w-3.5 h-3.5 text-emerald-600" /> Recruit Bonus Points
+            </div>
+            <div className="text-xl font-extrabold text-emerald-800 mt-1">
+              +{formatNumber(stats.recruit_bonus_points_earned || 0)} pts
+            </div>
+            <div className="text-[11px] text-emerald-700 mt-0.5">
+              From registered Plumbers/Electricians
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Partner Recruitment / Referral Bonus (500 Pts per Rs. 30,000 recruit) */}
-      {(recruits.length > 0 || Number(stats.recruit_bonus_points_earned || 0) > 0) && (
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Users className="w-4 h-4 text-indigo-600" />
-                Recruited Plumbers &amp; Electricians ({recruits.length})
-              </h3>
-              <p className="text-xs text-slate-500">
-                500 bonus points credit automatically when a recruited partner reaches Rs. 30,000 in verified &amp; fully paid shop sales.
-              </p>
-            </div>
+      {/* Partner Recruitment / Referral Bonus (Always visible on profile: 500 Pts per Rs. 30,000 recruit) */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Users className="w-4 h-4 text-indigo-600" />
+              Plumbers &amp; Electricians Registered By {plumber.full_name} ({recruits.length})
+            </h3>
+            <p className="text-xs text-slate-500">
+              500 bonus points credit automatically when a registered partner reaches Rs. 30,000 in verified &amp; fully paid shop sales.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-bold">
+              Registered: {formatNumber(recruits.length)} Partner(s)
+            </span>
             <span className="px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
-              Recruit Bonuses Earned: +{formatNumber(stats.recruit_bonus_points_earned || 0)} pts
+              Points From Registrations: +{formatNumber(stats.recruit_bonus_points_earned || 0)} pts
             </span>
           </div>
+        </div>
+        {recruits.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {recruits.map((rec) => (
               <div key={rec.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
@@ -520,11 +549,11 @@ export default function PlumberProfilePage({
                   </div>
                   {rec.bonus_credited ? (
                     <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">
-                      +{rec.bonus_points} Pts Earned
+                      +{rec.bonus_points} Pts Credited
                     </span>
                   ) : (
                     <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold shrink-0">
-                      In Progress
+                      {rec.progress_pct}% to 30k
                     </span>
                   )}
                 </div>
@@ -545,8 +574,12 @@ export default function PlumberProfilePage({
               </div>
             ))}
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-4 text-xs text-slate-500">
+            No new Plumbers or Electricians have been registered under <strong>{plumber.plumber_code}</strong> yet. When registering a new partner, select <strong>{plumber.plumber_code}</strong> in &ldquo;Referred By Existing Plumber / Electrician&rdquo; so they appear here.
+          </div>
+        )}
+      </div>
 
       {/* Strictly Admin-Only Sales Analytics (Month-wise & Year-wise Graphs) */}
       {isAdmin && data.analytics && (() => {

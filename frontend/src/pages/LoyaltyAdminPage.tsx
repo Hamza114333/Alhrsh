@@ -1119,6 +1119,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
                     <th className="px-3 py-3 text-right">Available Pts</th>
                     <th className="px-3 py-3 text-right">Redeemed Pts</th>
                     <th className="px-3 py-3 text-center">Customers</th>
+                    <th className="px-3 py-3 text-center">Partners Invited</th>
                     <th className="px-3 py-3 text-center">Status</th>
                     <th className="px-3 py-3 text-center">Actions</th>
                   </tr>
@@ -1182,6 +1183,12 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
                       <td className="px-3 py-3 text-right font-bold text-emerald-700">{formatNumber(p.available_points)}</td>
                       <td className="px-3 py-3 text-right text-amber-700">{formatNumber(p.redeemed_points)}</td>
                       <td className="px-3 py-3 text-center font-semibold">{formatNumber(p.referred_customers_count)}</td>
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
+                        <div className="font-bold text-indigo-800">{formatNumber(p.recruits_count || 0)}</div>
+                        <div className="text-[10px] font-semibold text-emerald-700">
+                          +{formatNumber(p.recruit_bonus_points_earned ?? (p.recruits_unlocked_count || 0) * 500)} pts
+                        </div>
+                      </td>
                       <td className="px-3 py-3 text-center">
                         <span
                           className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${
@@ -1243,7 +1250,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
                   ))}
                   {plumbers.length === 0 && (
                     <tr>
-                      <td colSpan={13} className="px-4 py-10 text-center text-slate-400">
+                      <td colSpan={14} className="px-4 py-10 text-center text-slate-400">
                         No plumbers match your search or filter criteria.
                       </td>
                     </tr>
