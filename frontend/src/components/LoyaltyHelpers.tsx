@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   Calculator,
   Coins,
@@ -9,13 +10,14 @@ import {
   RotateCcw,
   Shield,
   Sparkles,
+  Trash2,
   TrendingUp,
   Trophy,
   Users,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../api';
-import { MembershipLevel, ReferredSale } from '../types';
+import { MembershipLevel, PlumberSummary, ReferredSale } from '../types';
 
 export function formatNumber(n: number | null | undefined): string {
   if (n === null || n === undefined || Number.isNaN(Number(n))) return '0';
@@ -1019,4 +1021,95 @@ export function PartialReturnModal({
     </div>
   );
 }
+export function DeletePlumberWarningModal({
+  plumber,
+  currencySymbol = 'Rs.',
+  busy = false,
+  onClose,
+  onConfirm,
+}: {
+  plumber: PlumberSummary;
+  currencySymbol?: string;
+  busy?: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-red-200">
+        <div className="bg-gradient-to-r from-red-700 to-rose-600 text-white px-5 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-4 h-4 text-amber-200" />
+            </div>
+            <div>
+              <h3 className="font-bold text-sm sm:text-base">
+                Delete {plumber.partner_type || 'Plumber'} Account?
+              </h3>
+              <p className="text-[11px] text-red-100">Permanent action — cannot be undone</p>
+            </div>
+          </div>
+          <button type="button" onClick={onClose} className="text-red-100 hover:text-white cursor-pointer">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-sm text-slate-900">{plumber.full_name}</span>
+              <span className="font-mono font-bold text-navy-900 bg-white border border-slate-200 px-2 py-0.5 rounded">
+                {plumber.plumber_code}
+              </span>
+            </div>
+            <div className="text-slate-600">
+              Mobile: <strong>{plumber.mobile_number}</strong> • Type: <strong>{plumber.partner_type || 'Plumber'}</strong>
+            </div>
+            <div className="flex flex-wrap gap-3 pt-1 text-slate-700">
+              <span>
+                Sales: <strong>{formatRs(plumber.lifetime_referred_sales, currencySymbol)}</strong>
+              </span>
+              <span>
+                Available Points: <strong className="text-emerald-700">{formatNumber(plumber.available_points)} pts</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-1.5">
+            <div className="font-bold flex items-center gap-1.5 text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              Warning — Please Review Before Deleting:
+            </div>
+            <ul className="list-disc list-inside space-y-1 text-amber-900">
+              <li>This partner profile and their Mobile Portal login account will be permanently deleted.</li>
+              <li>Their loyalty sales records, points ledger, and reward redemption history will be removed.</li>
+              <li>Customer billing invoices remain safe in Billing (only the plumber link is cleared).</li>
+            </ul>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onConfirm}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              {busy ? 'Deleting...' : 'Yes, Delete Permanently'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export { Flame };

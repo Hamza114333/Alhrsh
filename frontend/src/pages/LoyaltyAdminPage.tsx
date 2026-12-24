@@ -19,6 +19,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Trash2,
   TrendingUp,
   Trophy,
   UserCheck,
@@ -31,6 +32,7 @@ import {
 import { apiFetch } from '../api';
 import { useAppStore } from '../store/appStore';
 import {
+  DeletePlumberWarningModal,
   MembershipBadge,
   MembershipDonutChart,
   MonthlyPointsChart,
@@ -97,6 +99,7 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
   // Modals
   const [plumberModalOpen, setPlumberModalOpen] = useState(false);
   const [editingPlumber, setEditingPlumber] = useState<PlumberSummary | null>(null);
+  const [deletingPlumber, setDeletingPlumber] = useState<PlumberSummary | null>(null);
   const [pForm, setPForm] = useState({
     full_name: '',
     partner_type: 'Plumber' as PartnerType,
@@ -331,6 +334,23 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
       await refreshAll();
     } catch (err: any) {
       setError(err.message);
+    }
+  }
+
+  async function handleConfirmDeletePlumber() {
+    if (!deletingPlumber) return;
+    setBusy(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      await apiFetch(`/api/loyalty/plumbers/${deletingPlumber.id}`, { method: 'DELETE' });
+      setSuccessMsg(`Deleted ${deletingPlumber.partner_type || 'Plumber'} ${deletingPlumber.full_name} (${deletingPlumber.plumber_code}).`);
+      setDeletingPlumber(null);
+      await refreshAll();
+    } catch (err: any) {
+      setError(err.message || 'Failed to delete plumber');
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1244,6 +1264,13 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
                           >
                             {p.account_status === 'Active' ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
                           </button>
+                          <button
+                            onClick={() => setDeletingPlumber(p)}
+                            title="Delete Plumber Permanently"
+                            className="p-1.5 rounded bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -1854,6 +1881,16 @@ export default function LoyaltyAdminPage({ currencySymbol = 'Rs.' }: Props) {
             </form>
           </div>
         </div>
+      )}
+
+      {deletingPlumber && (
+        <DeletePlumberWarningModal
+          plumber={deletingPlumber}
+          currencySymbol={currencySymbol}
+          busy={busy}
+          onClose={() => setDeletingPlumber(null)}
+          onConfirm={handleConfirmDeletePlumber}
+        />
       )}
     </div>
   );

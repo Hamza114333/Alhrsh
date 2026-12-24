@@ -1,5 +1,5 @@
 import express from 'express';
-import { col, insertDoc, logAudit, nowSqlDate, todayDate, updateDoc } from '../db.js';
+import { col, deleteDocs, insertDoc, logAudit, nowSqlDate, todayDate, updateDoc, updateManyDocs } from '../db.js';
 import { hashPassword } from '../auth.js';
 import { requireAuth, requirePermission, requireRole } from '../middleware.js';
 import { roundMoney } from '../pricingHelper.js';
@@ -904,6 +904,53 @@ router.patch('/plumbers/:id/status', requireAuth, requirePermission('manage_loya
     return res.status(500).json({ error: err?.message || 'Failed to update plumber status' });
   } finally {
     // Plumber status update finalized
+  }
+});
+
+// Permanently delete plumber/electrician account (keeps billing invoices safe)
+router.delete('/plumbers/:id', requireAuth, requirePermission('manage_loyalty'), async (req, res) => {
+  const id = Number(req.params.id);
+  try {
+    const existing = await col('plumbers').findOne({ id }, { projection: { _id: 0 } });
+    if (!existing) return res.status(404).json({ error: 'Plumber / Electrician not found' });
+
+    await Promise.all([
+      updateManyDocs(
+        'invoices',
+        { plumber_id: id },
+        { plumber_id: null, referral_code: null, eligible_sales_amount: null, referral_verified: 0 }
+      ),
+      updateManyDocs(
+        'plumbers',
+        { referred_by_plumber_id: id },
+        { referred_by_plumber_id: null, referred_by_code_snapshot: null }
+      ),
+      deleteDocs('referred_sales', { plumber_id: id }),
+      deleteDocs('reward_redemptions', { plumber_id: id }),
+      deleteDocs('points_ledger', { plumber_id: id }),
+    ]);
+
+    if (existing.user_id) {
+      await deleteDocs('users', { id: existing.user_id, role: 'Plumber' });
+    }
+    await deleteDocs('plumbers', { id });
+
+    if (existing.referred_by_plumber_id) {
+      await recalculatePlumberLoyalty(null, Number(existing.referred_by_plumber_id), req.user);
+    }
+
+    await logAudit(
+      req.user,
+      'DELETE_PLUMBER',
+      'plumber',
+      id,
+      `Deleted ${existing.partner_type || 'Plumber'} ${existing.full_name} (${existing.plumber_code})`
+    );
+    return res.status(200).json({ ok: true, deleted_plumber_code: existing.plumber_code });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Failed to delete plumber' });
+  } finally {
+    // Delete plumber finalized
   }
 });
 

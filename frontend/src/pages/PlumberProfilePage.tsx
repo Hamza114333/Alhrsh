@@ -13,6 +13,7 @@ import {
   Phone,
   RotateCcw,
   ShieldCheck,
+  Trash2,
   TrendingUp,
   UserCheck,
   UserPlus,
@@ -24,6 +25,7 @@ import {
 import { apiFetch } from '../api';
 import { useAppStore } from '../store/appStore';
 import {
+  DeletePlumberWarningModal,
   MembershipBadge,
   PartialReturnModal,
   PlumberAvatar,
@@ -124,6 +126,8 @@ export default function PlumberProfilePage({
   const [chartMetric, setChartMetric] = useState<'sales' | 'points'>('sales');
   const [focusedMonth, setFocusedMonth] = useState<string | null>(null);
   const [returningSale, setReturningSale] = useState<ReferredSale | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingBusy, setDeletingBusy] = useState(false);
 
   async function loadProfile() {
     setLoading(true);
@@ -218,6 +222,20 @@ export default function PlumberProfilePage({
     }
   }
 
+  async function handleDeleteOwnProfile() {
+    setDeletingBusy(true);
+    setError('');
+    try {
+      await apiFetch(`/api/loyalty/plumbers/${plumberId}`, { method: 'DELETE' });
+      setConfirmDeleteOpen(false);
+      onBack();
+    } catch (err: any) {
+      setError(err.message || 'Failed to delete plumber');
+    } finally {
+      setDeletingBusy(false);
+    }
+  }
+
   async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -293,6 +311,13 @@ export default function PlumberProfilePage({
               Activate Account
             </button>
           )}
+          <button
+            onClick={() => setConfirmDeleteOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer shadow-2xs"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Delete
+          </button>
         </div>
       </div>
 
@@ -1121,6 +1146,16 @@ export default function PlumberProfilePage({
             );
             await loadProfile();
           }}
+        />
+      )}
+
+      {confirmDeleteOpen && (
+        <DeletePlumberWarningModal
+          plumber={plumber}
+          currencySymbol={currencySymbol}
+          busy={deletingBusy}
+          onClose={() => setConfirmDeleteOpen(false)}
+          onConfirm={handleDeleteOwnProfile}
         />
       )}
     </div>
