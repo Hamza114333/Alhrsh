@@ -542,7 +542,7 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
                   Plumbers &amp; Electricians Registered Under My ID ({(data.recruits || []).length})
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Shows every new Plumber/Electrician you referred and the <strong>+500 bonus points</strong> earned from their Rs. 30,000 verified paid shop sales.
+                  Lists every new Plumber/Electrician registered by you and whether their <strong>+500 bonus points</strong> have unlocked (other partners&apos; private sale totals remain hidden).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -572,22 +572,16 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold shrink-0">
-                          {rec.progress_pct}% of 30k
+                          Bonus Pending
                         </span>
                       )}
                     </div>
-                    <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${rec.bonus_credited ? 'bg-emerald-500' : 'bg-indigo-500'}`}
-                        style={{ width: `${rec.progress_pct}%` }}
-                      />
-                    </div>
-                    <div className="flex justify-between text-[11px] text-slate-600">
-                      <span>Paid Sales: {formatRs(rec.lifetime_referred_sales, currencySymbol)}</span>
+                    <div className="flex justify-between items-center text-[11px] text-slate-600 pt-1 border-t border-slate-200/70">
+                      <span>Status: <strong>{rec.account_status}</strong></span>
                       <span>
                         {rec.bonus_credited
-                          ? `Credited ${rec.bonus_credited_at || ''}`
-                          : `${formatRs(rec.remaining_to_threshold, currencySymbol)} left for +500 pts`}
+                          ? `Unlocked ${rec.bonus_credited_at || ''}`
+                          : 'Unlocks +500 pts at Rs. 30,000 paid sales'}
                       </span>
                     </div>
                   </div>
@@ -1037,7 +1031,7 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
                       <div>
                         <div className="font-bold text-slate-900 text-sm">{rec.full_name}</div>
                         <div className="text-[11px] font-mono text-slate-500">
-                          {rec.plumber_code} • {rec.partner_type}
+                          {rec.plumber_code} • {rec.partner_type} • Reg: {rec.registration_date}
                         </div>
                       </div>
                       {rec.bonus_credited ? (
@@ -1046,22 +1040,16 @@ export default function PlumberPortalPage({ activeSection, currencySymbol = 'Rs.
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
-                          {rec.progress_pct}% to 30k
+                          Bonus Pending
                         </span>
                       )}
                     </div>
-                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${rec.bonus_credited ? 'bg-emerald-500' : 'bg-indigo-500'}`}
-                        style={{ width: `${rec.progress_pct}%` }}
-                      />
-                    </div>
-                    <div className="flex justify-between text-[11px] text-slate-600">
-                      <span>Sales: {formatRs(rec.lifetime_referred_sales, currencySymbol)}</span>
+                    <div className="flex justify-between items-center text-[11px] text-slate-600 pt-1 border-t border-slate-100">
+                      <span>Status: <strong>{rec.account_status}</strong></span>
                       <span>
                         {rec.bonus_credited
                           ? `Credited ${rec.bonus_credited_at || ''}`
-                          : `${formatRs(rec.remaining_to_threshold, currencySymbol)} left`}
+                          : 'Unlocks +500 pts at Rs. 30,000 paid sales'}
                       </span>
                     </div>
                   </div>

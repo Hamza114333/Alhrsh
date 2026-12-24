@@ -275,11 +275,11 @@ export interface RecruitSummary {
   mobile_number?: string;
   registration_date: string;
   account_status: PlumberAccountStatus;
-  membership_level: MembershipLevel;
-  lifetime_referred_sales: number;
-  threshold_sales: number;
-  remaining_to_threshold: number;
-  progress_pct: number;
+  membership_level?: MembershipLevel;
+  lifetime_referred_sales?: number;
+  threshold_sales?: number;
+  remaining_to_threshold?: number;
+  progress_pct?: number;
   bonus_points: number;
   bonus_credited: boolean;
   bonus_credited_at: string | null;

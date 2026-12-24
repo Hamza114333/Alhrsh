@@ -21,38 +21,41 @@ router.get('/dashboard', requireAuth, requireRole('Plumber'), async (req, res) =
     const activeTierSales = plumber.tier_qualification_sales ?? plumber.lifetime_referred_sales;
     const tierInfo = getMembershipTierInfo(activeTierSales, plumber.lifetime_referred_sales);
 
-    const [milestonesRaw, redemptionsRaw, salesRaw, ledger, referrerRow, recruitRows] = await Promise.all([
+    const [milestonesRaw, redemptionsRaw, salesRaw, ledgerRaw, referrerRow, recruitRows] = await Promise.all([
       col('reward_milestones').find({ is_active: 1 }, { projection: { _id: 0 } }).sort({ required_points: 1 }).toArray(),
       col('reward_redemptions').find({ plumber_id: plumber.id }, { projection: { _id: 0 } }).sort({ requested_at: -1, id: -1 }).toArray(),
       col('referred_sales').find({ plumber_id: plumber.id }, { projection: { _id: 0 } }).sort({ invoice_date: -1, id: -1 }).toArray(),
-      col('points_ledger').find({ plumber_id: plumber.id }, { projection: { _id: 0, id: 1, entry_type: 1, points: 1, eligible_amount: 1, description: 1, created_at: 1 } }).sort({ created_at: -1, id: -1 }).limit(50).toArray(),
+      col('points_ledger').find({ plumber_id: plumber.id }, { projection: { _id: 0, id: 1, entry_type: 1, points: 1, eligible_amount: 1, referred_recruit_id: 1, description: 1, created_at: 1 } }).sort({ created_at: -1, id: -1 }).limit(50).toArray(),
       plumber.referred_by_plumber_id
         ? col('plumbers').findOne({ id: plumber.referred_by_plumber_id }, { projection: { _id: 0, id: 1, plumber_code: 1, referral_code: 1, full_name: 1, partner_type: 1 } })
         : null,
       col('plumbers').find({ referred_by_plumber_id: plumber.id }, { projection: { _id: 0 } }).sort({ registration_date: -1, id: -1 }).toArray(),
     ]);
 
-    const recruits = recruitRows.map((rec) => {
-      const recSales = roundMoney(Number(rec.lifetime_referred_sales || 0));
-      const threshold = Number(rec.referral_bonus_threshold || RECRUIT_MIN_SALES);
-      return {
-        id: rec.id,
-        plumber_code: rec.plumber_code,
-        referral_code: rec.referral_code,
-        full_name: rec.full_name,
-        partner_type: rec.partner_type || 'Plumber',
-        registration_date: rec.registration_date,
-        account_status: rec.account_status,
-        membership_level: rec.membership_level,
-        lifetime_referred_sales: recSales,
-        threshold_sales: threshold,
-        remaining_to_threshold: Math.max(0, roundMoney(threshold - recSales)),
-        progress_pct: threshold > 0 ? Math.min(100, Math.round((recSales / threshold) * 1000) / 10) : 100,
-        bonus_points: Number(rec.referral_bonus_points || RECRUIT_BONUS_POINTS),
-        bonus_credited: Boolean(rec.referral_bonus_credited),
-        bonus_credited_at: rec.referral_bonus_credited_at || null,
-      };
-    });
+    // Never expose a recruited partner's private sales amounts to the referrer's portal
+    const recruits = recruitRows.map((rec) => ({
+      id: rec.id,
+      plumber_code: rec.plumber_code,
+      referral_code: rec.referral_code,
+      full_name: rec.full_name,
+      partner_type: rec.partner_type || 'Plumber',
+      registration_date: rec.registration_date,
+      account_status: rec.account_status,
+      bonus_points: Number(rec.referral_bonus_points || RECRUIT_BONUS_POINTS),
+      bonus_credited: Boolean(rec.referral_bonus_credited),
+      bonus_credited_at: rec.referral_bonus_credited_at || null,
+    }));
+
+    const ledger = ledgerRaw.map((l) => ({
+      id: l.id,
+      entry_type: l.entry_type,
+      points: l.points,
+      eligible_amount: l.referred_recruit_id ? 0 : l.eligible_amount,
+      description: l.referred_recruit_id && String(l.description || '').includes('fell below')
+        ? `Reversed ${Math.abs(Number(l.points || 0))} bonus pts after return/adjustment on referred partner`
+        : l.description,
+      created_at: l.created_at,
+    }));
 
     const milestoneMap = new Map(milestonesRaw.map((m) => [m.id, m.title]));
     const redemptions = redemptionsRaw.map((r) => ({
