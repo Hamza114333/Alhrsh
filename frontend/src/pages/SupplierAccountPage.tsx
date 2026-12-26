@@ -111,7 +111,7 @@ export default function SupplierAccountPage({ company }: Props) {
 
   // Modals
   const [supplierModal, setSupplierModal] = useState<{ open: boolean; edit?: SupplierAccount | null }>({ open: false });
-  const [invoiceModal, setInvoiceModal] = useState<{ open: boolean; edit?: SupplierInvoice | null; mode?: 'items' | 'water_tanks' }>({ open: false });
+  const [invoiceModal, setInvoiceModal] = useState<{ open: boolean; edit?: SupplierInvoice | null; mode?: 'upvc_pprc' | 'water_tanks' | 'other_items' }>({ open: false });
   const [paymentModal, setPaymentModal] = useState<{ open: boolean; edit?: SupplierPayment | null }>({ open: false });
   const [incentiveModal, setIncentiveModal] = useState<{ open: boolean; edit?: SupplierIncentive | null }>({ open: false });
   const [adjustmentModalOpen, setAdjustmentModalOpen] = useState(false);
@@ -388,10 +388,11 @@ export default function SupplierAccountPage({ company }: Props) {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setInvoiceModal({ open: true, mode: 'items' })}
+                onClick={() => setInvoiceModal({ open: true, mode: 'upvc_pprc' })}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold cursor-pointer"
+                title="Add uPVC & PPRC items invoice"
               >
-                <Plus className="w-3.5 h-3.5" /> Add Invoice
+                <PipeElbowIcon className="w-3.5 h-3.5" /> + uPVC / PPRC Invoice
               </button>
               <button
                 type="button"
@@ -400,6 +401,14 @@ export default function SupplierAccountPage({ company }: Props) {
                 title="Add separate Water Tanks invoice"
               >
                 <WaterTankIcon className="w-3.5 h-3.5" /> + Water Tank Invoice
+              </button>
+              <button
+                type="button"
+                onClick={() => setInvoiceModal({ open: true, mode: 'other_items' })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold cursor-pointer"
+                title="Add separate Other Items invoice (Flush Tanks, Manhole Covers, Garden Pipes)"
+              >
+                <FlushTankIcon className="w-3.5 h-3.5" /> + Other Items Invoice
               </button>
               <button
                 type="button"
@@ -1462,7 +1471,7 @@ export default function SupplierAccountPage({ company }: Props) {
         <SupplierInvoiceModal
           supplier={activeSupplier}
           initial={invoiceModal.edit}
-          defaultMode={invoiceModal.mode || 'items'}
+          defaultMode={invoiceModal.mode || 'upvc_pprc'}
           currencySymbol={sym}
           onClose={() => setInvoiceModal({ open: false })}
           onSaved={async () => {
